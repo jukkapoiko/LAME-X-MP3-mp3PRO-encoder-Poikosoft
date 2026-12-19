@@ -1,0 +1,232 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Source">
+      <UniqueIdentifier>{609d11a1-c5fa-47f2-b320-d15b24dc313d}</UniqueIdentifier>
+      <Extensions>c</Extensions>
+    </Filter>
+    <Filter Include="mp3pro">
+      <UniqueIdentifier>{64453479-B9BF-4DD6-BBD6-BB725A1067CF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Include">
+      <UniqueIdentifier>{d09d8629-341a-4cbc-b3d9-f9d8f52b46c7}</UniqueIdentifier>
+      <Extensions>h</Extensions>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\libmp3lamex\bitstream.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\encoder.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\fft.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\float64_sse2.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\float64_avx.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\float64_avx2.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\gain_analysis.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\id3tag.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\mp3pro\mp3pro_encoder.c">
+      <Filter>mp3pro</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\mp3pro\mp3pro_transport.c">
+      <Filter>mp3pro</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\lame.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\mpglib_interface.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\newmdct.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\presets.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\psymodel.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\quantize.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\quantize_pvt.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\reservoir.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\set_get.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\tables.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\takehiro.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\simd_dispatch.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\resampler.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\util.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\vbrquantize.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\VbrTag.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\version.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\vector\xmm_choose_table.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\vector\avx2_choose_table.c">
+      <Filter>Source</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_encoder.h">
+      <Filter>mp3pro</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_bands.inc">
+      <Filter>mp3pro</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_codebook.inc">
+      <Filter>mp3pro</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_qmf_window.inc">
+      <Filter>mp3pro</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\bitstream.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\encoder.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\fft.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\mpglib\mpglib.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\float64_vector.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\float64_quantize.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\float32_vector.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\float64_quantize.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\VbrTagCrc.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\fft_pvt.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\gain_analysis.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\id3tag.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\l3side.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\lame-analysis.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\lame_global_flags.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\vector\lame_intrin.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\machine.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\newmdct.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\obsolete_api.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\psymodel.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\quantize.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\quantize_pvt.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\reservoir.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\set_get.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\tables.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\simd_optimizations.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\simd_dispatch.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\resampler_vector.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\resampler.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\polyphase_window_float32.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\polyphase_window_float64.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\util.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\vbrquantize.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\VbrTag.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\libmp3lamex\version.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\lame.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\configMS.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>

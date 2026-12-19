@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- The static library's compile settings, sources and headers. Both
+       vs_libmp3lamex.vcxproj and vs_libmp3lamex_nodec.vcxproj import this sheet. -->
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <Optimization>Full</Optimization>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <Optimization>Full</Optimization>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_DEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_DEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\libmp3lamex\bitstream.c" />
+    <ClCompile Include="..\libmp3lamex\encoder.c" />
+    <ClCompile Include="..\libmp3lamex\fft.c" />
+    <!-- Each ISA kernel is a separate translation unit on MSVC. Never enable
+         AVX/AVX2 for the scalar library or allow cross-tier LTCG inlining. -->
+    <ClCompile Include="..\libmp3lamex\float64_sse2.c">
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\float64_avx.c">
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\float64_avx2.c">
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\gain_analysis.c" />
+    <ClCompile Include="..\libmp3lamex\id3tag.c" />
+    <ClCompile Include="..\libmp3lamex\lame.c" />
+    <ClCompile Include="..\libmp3lamex\mp3pro\mp3pro_encoder.c" />
+    <ClCompile Include="..\libmp3lamex\mp3pro\mp3pro_transport.c" />
+    <ClCompile Include="..\libmp3lamex\mpglib_interface.c" />
+    <ClCompile Include="..\libmp3lamex\newmdct.c" />
+    <ClCompile Include="..\libmp3lamex\presets.c" />
+    <ClCompile Include="..\libmp3lamex\psymodel.c" />
+    <ClCompile Include="..\libmp3lamex\quantize.c" />
+    <ClCompile Include="..\libmp3lamex\quantize_pvt.c" />
+    <ClCompile Include="..\libmp3lamex\reservoir.c" />
+    <ClCompile Include="..\libmp3lamex\set_get.c" />
+    <ClCompile Include="..\libmp3lamex\tables.c">
+      <WarningLevel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Level1</WarningLevel>
+      <WarningLevel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Level1</WarningLevel>
+      <WarningLevel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Level1</WarningLevel>
+      <WarningLevel Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Level1</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\takehiro.c" />
+    <ClCompile Include="..\libmp3lamex\simd_dispatch.c" />
+    <ClCompile Include="..\libmp3lamex\resampler.c" />
+    <ClCompile Include="..\libmp3lamex\util.c" />
+    <ClCompile Include="..\libmp3lamex\vbrquantize.c" />
+    <ClCompile Include="..\libmp3lamex\VbrTag.c" />
+    <ClCompile Include="..\libmp3lamex\version.c" />
+    <ClCompile Include="..\libmp3lamex\vector\xmm_choose_table.c">
+      <EnableEnhancedInstructionSet Condition="'$(Platform)'=='Win32'">StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Release|x64'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="..\libmp3lamex\vector\avx2_choose_table.c">
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)|$(Platform)'=='Release|x64'">../libmp3lamex;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\libmp3lamex\bitstream.h" />
+    <ClInclude Include="..\configMS.h" />
+    <ClInclude Include="..\libmp3lamex\encoder.h" />
+    <ClInclude Include="..\libmp3lamex\fft.h" />
+    <ClInclude Include="..\libmp3lamex\gain_analysis.h" />
+    <ClInclude Include="..\libmp3lamex\id3tag.h" />
+    <ClInclude Include="..\libmp3lamex\l3side.h" />
+    <ClInclude Include="..\libmp3lamex\lame-analysis.h" />
+    <ClInclude Include="..\libmp3lamex\lame_global_flags.h" />
+    <ClInclude Include="..\libmp3lamex\vector\lame_intrin.h" />
+    <ClInclude Include="..\libmp3lamex\machine.h" />
+    <ClInclude Include="..\libmp3lamex\newmdct.h" />
+    <ClInclude Include="..\libmp3lamex\psymodel.h" />
+    <ClInclude Include="..\libmp3lamex\quantize.h" />
+    <ClInclude Include="..\libmp3lamex\quantize_pvt.h" />
+    <ClInclude Include="..\libmp3lamex\reservoir.h" />
+    <ClInclude Include="..\libmp3lamex\set_get.h" />
+    <ClInclude Include="..\libmp3lamex\tables.h" />
+    <ClInclude Include="..\libmp3lamex\simd_optimizations.h" />
+    <ClInclude Include="..\libmp3lamex\simd_dispatch.h" />
+    <ClInclude Include="..\libmp3lamex\resampler.h" />
+    <ClInclude Include="..\libmp3lamex\resampler_vector.inc" />
+    <ClInclude Include="..\libmp3lamex\polyphase_window_float32.inc" />
+    <ClInclude Include="..\libmp3lamex\polyphase_window_float64.inc" />
+    <ClInclude Include="..\libmp3lamex\util.h" />
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_encoder.h" />
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_bands.inc" />
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_codebook.inc" />
+    <ClInclude Include="..\libmp3lamex\mp3pro\mp3pro_qmf_window.inc" />
+    <ClInclude Include="..\libmp3lamex\vbrquantize.h" />
+    <ClInclude Include="..\libmp3lamex\VbrTag.h" />
+    <ClInclude Include="..\libmp3lamex\version.h" />
+    <ClInclude Include="..\libmp3lamex\VbrTagCrc.h" />
+    <ClInclude Include="..\libmp3lamex\fft_pvt.h" />
+    <ClInclude Include="..\libmp3lamex\float64_quantize.h" />
+    <ClInclude Include="..\libmp3lamex\obsolete_api.h" />
+    <ClInclude Include="..\libmp3lamex\float32_vector.inc" />
+    <ClInclude Include="..\libmp3lamex\float64_quantize.inc" />
+    <ClInclude Include="..\libmp3lamex\float64_vector.inc" />
+    <ClInclude Include="..\mpglib\mpglib.h" />
+    <ClInclude Include="..\include\lame.h" />
+  </ItemGroup>
+</Project>
