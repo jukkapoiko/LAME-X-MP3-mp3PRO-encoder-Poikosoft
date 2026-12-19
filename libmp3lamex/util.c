@@ -1,0 +1,1473 @@
+/*
+ *	lame utility library source file
+ *
+ *	Copyright (c) 1999 Albert L Faber
+ *	Copyright (c) 2000-2005 Alexander Leidinger
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Library General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.	 See the GNU
+ * Library General Public License for more details.
+ *
+ * You should have received a copy of the GNU Library General Public
+ * License along with this library; if not, write to the
+ * Free Software Foundation, Inc., 59 Temple Place - Suite 330,
+ * Boston, MA 02111-1307, USA.
+ */
+ 
+ /*
+ LAME-X | LAME extended MP3 encoder 
+ Modified by Jukka Poikolainen / Poikosoft / https://www.poikosoft.com
+ Modifications Copyright(c) Jukka Poikolainen & Poikosoft
+*/
+
+/* $Id$ */
+
+#ifdef HAVE_CONFIG_H
+# include <config.h>
+#endif
+
+#include <float.h>
+#include "lame.h"
+#include "machine.h"
+#include "encoder.h"
+#include "util.h"
+#include "tables.h"
+
+#define PRECOMPUTE
+#if defined(__FreeBSD__) && !defined(__alpha__)
+# include <machine/floatingpoint.h>
+#endif
+#if defined( _WIN32 )
+# define WIN32_LEAN_AND_MEAN
+# include <windows.h>
+#endif
+
+/* For the debug build's floating point exception trapping below. */
+#if defined( HAVE_FENV_H ) && defined( HAVE_FEENABLEEXCEPT )
+# include <fenv.h>
+#endif
+
+/***********************************************************************
+*
+*  Global Function Definitions
+*
+***********************************************************************/
+/*empty and close mallocs in gfc */
+
+void
+free_id3tag(lame_internal_flags * const gfc)
+{
+    gfc->tag_spec.language[0] = 0;
+    if (gfc->tag_spec.title != 0) {
+        free(gfc->tag_spec.title);
+        gfc->tag_spec.title = 0;
+    }
+    if (gfc->tag_spec.artist != 0) {
+        free(gfc->tag_spec.artist);
+        gfc->tag_spec.artist = 0;
+    }
+    if (gfc->tag_spec.album != 0) {
+        free(gfc->tag_spec.album);
+        gfc->tag_spec.album = 0;
+    }
+    if (gfc->tag_spec.comment != 0) {
+        free(gfc->tag_spec.comment);
+        gfc->tag_spec.comment = 0;
+    }
+
+    if (gfc->tag_spec.albumart != 0) {
+        free(gfc->tag_spec.albumart);
+        gfc->tag_spec.albumart = 0;
+        gfc->tag_spec.albumart_size = 0;
+        gfc->tag_spec.albumart_mimetype = MIMETYPE_NONE;
+    }
+    if (gfc->tag_spec.v2_head != 0) {
+        FrameDataNode *node = gfc->tag_spec.v2_head;
+        do {
+            void   *p = node->dsc.ptr.b;
+            void   *q = node->txt.ptr.b;
+            void   *r = node;
+            node = node->nxt;
+            free(p);
+            free(q);
+            free(r);
+        } while (node != 0);
+        gfc->tag_spec.v2_head = 0;
+        gfc->tag_spec.v2_tail = 0;
+    }
+}
+
+
+static void
+free_global_data(lame_internal_flags * gfc)
+{
+    if (gfc && gfc->cd_psy) {
+        if (gfc->cd_psy->l.s3) {
+            /* XXX allocated in psymodel_init() */
+            free(gfc->cd_psy->l.s3);
+        }
+        if (gfc->cd_psy->s.s3) {
+            /* XXX allocated in psymodel_init() */
+            free(gfc->cd_psy->s.s3);
+        }
+        free(gfc->cd_psy);
+        gfc->cd_psy = 0;
+    }
+}
+
+
+/*! Release what a failed \c lame_init_params() built. */
+/*!
+  \internal
+  The next \c lame_init_params() then builds the psychoacoustic tables, the
+  quantizer tables, the bitstream buffer and the decoder again, for its own
+  settings. The ID3 tag data and the buffers of \c lame_init() stay.
+
+  \param gfc the internal flags of the encoder instance.
+*/
+void
+free_init_state(lame_internal_flags * const gfc)
+{
+#if LAME_ENABLE_MP3PRO
+    mp3pro_stream_close(gfc);
+#endif
+    lame_src_destroy(gfc->sv_enc.src);
+    gfc->sv_enc.src = NULL;
+    free_global_data(gfc);
+    gfc->iteration_init_init = 0;
+    if (gfc->bs.buf != NULL) {
+        free(gfc->bs.buf);
+        gfc->bs.buf = NULL;
+    }
+#ifdef HAVE_MPG123
+    if (gfc->hip) {
+        hip_decode_exit(gfc->hip);
+        gfc->hip = 0;
+    }
+#endif
+}
+
+
+void
+freegfc(lame_internal_flags * const gfc)
+{                       /* bit stream structure */
+    int     i;
+
+    if (gfc == 0) return;
+
+#if LAME_ENABLE_MP3PRO
+    mp3pro_stream_close(gfc);
+#endif
+    lame_src_destroy(gfc->sv_enc.src);
+    gfc->sv_enc.src = NULL;
+    for (i = 0; i <= 2 * BPC; i++)
+        if (gfc->sv_enc.blackfilt[i] != NULL) {
+            free(gfc->sv_enc.blackfilt[i]);
+            gfc->sv_enc.blackfilt[i] = NULL;
+        }
+    if (gfc->sv_enc.inbuf_old[0]) {
+        free(gfc->sv_enc.inbuf_old[0]);
+        gfc->sv_enc.inbuf_old[0] = NULL;
+    }
+    if (gfc->sv_enc.inbuf_old[1]) {
+        free(gfc->sv_enc.inbuf_old[1]);
+        gfc->sv_enc.inbuf_old[1] = NULL;
+    }
+
+    if (gfc->bs.buf != NULL) {
+        free(gfc->bs.buf);
+        gfc->bs.buf = NULL;
+    }
+
+    if (gfc->VBR_seek_table.bag) {
+        free(gfc->VBR_seek_table.bag);
+        gfc->VBR_seek_table.bag = NULL;
+        gfc->VBR_seek_table.size = 0;
+    }
+    if (gfc->ATH) {
+        free(gfc->ATH);
+    }
+    if (gfc->sv_rpg.rgdata) {
+        free(gfc->sv_rpg.rgdata);
+    }
+    if (gfc->sv_enc.in_buffer_0) {
+        free(gfc->sv_enc.in_buffer_0);
+    }
+    if (gfc->sv_enc.in_buffer_1) {
+        free(gfc->sv_enc.in_buffer_1);
+    }
+    free_id3tag(gfc);
+
+#ifdef HAVE_MPG123
+    if (gfc->hip) {
+        hip_decode_exit(gfc->hip);
+        gfc->hip = 0;
+    }
+#endif
+
+    free_global_data(gfc);
+
+    free(gfc);
+}
+
+
+/*those ATH formulas are returning
+their minimum value for input = -1*/
+
+/**
+ * \brief The absolute threshold of hearing, in dB, at frequency \a f.
+ *
+ * Terhardt's threshold formula, as given by Painter and Spanias, with two
+ * changes based on measured threshold values: an added term that raises the
+ * curve around 8-9 kHz, and a high-frequency tail whose steepness \a value
+ * selects. A comment in the source says that the unchanged formula was not
+ * accurate at high frequencies, and that the correction costs a lot of
+ * bitrate in VBR.
+ *
+ * With \a value, one formula covers the whole quality range. The tail goes
+ * from close to the published curve at the lowest quality settings towards
+ * the measured curve at the highest.
+ *
+ * \param f      frequency in Hz. A value below -0.3 returns the minimum of the
+ *               curve instead of the value at a frequency.
+ * \param value  selects the high-frequency tail.
+ * \param f_min  frequency range of the curve. \a f is first limited to this
+ * \param f_max  range, so the curve is flat outside it.
+ * \return the threshold in dB.
+ */
+static  LAME_FLOAT
+ATHformula_GB(LAME_FLOAT f, LAME_FLOAT value, LAME_FLOAT f_min, LAME_FLOAT f_max)
+{
+    /* from Painter & Spanias
+       modified by Gabriel Bouvigne to better fit the reality
+       ath =    3.640 * pow(f,-0.8)
+       - 6.800 * exp(-0.6*pow(f-3.4,2.0))
+       + 6.000 * exp(-0.15*pow(f-8.7,2.0))
+       + 0.6* 0.001 * pow(f,4.0);
+
+
+       In the past LAME was using the Painter &Spanias formula.
+       But we had some recurrent problems with HF content.
+       We measured real ATH values, and found the older formula
+       to be inacurate in the higher part. So we made this new
+       formula and this solved most of HF problematic testcases.
+       The tradeoff is that in VBR mode it increases a lot the
+       bitrate. */
+
+
+/*this curve can be udjusted according to the VBR scale:
+it adjusts from something close to Painter & Spanias
+on V9 up to Bouvigne's formula for V0. This way the VBR
+bitrate is more balanced according to the -V value.*/
+
+    LAME_FLOAT   ath;
+
+    /* the following Hack allows to ask for the lowest value */
+    if (f < -.3)
+        f = 3410;
+
+    f /= 1000;          /* convert to khz */
+    f = Max(f_min, f);
+    f = Min(f_max, f);
+
+    ath = 3.640 * pow(f, -0.8)
+        - 6.800 * exp(-0.6 * pow(f - 3.4, 2.0))
+        + 6.000 * exp(-0.15 * pow(f - 8.7, 2.0))
+        + (0.6 + 0.04 * value) * 0.001 * pow(f, 4.0);
+    return ath;
+}
+
+
+
+/**
+ * \internal
+ * \brief The absolute threshold of hearing for the configured curve.
+ *
+ * Calls ATHformula_GB() for the selected curve type. The types differ in the
+ * high-frequency tail they use, in whether the caller can choose it, and in
+ * the frequency range before the curve is flat. One of them also shifts the
+ * whole curve.
+ *
+ * The threshold that the quantizer uses is not only this value. A configured
+ * offset is added, and adjust_ATH() can lower the result in quiet passages.
+ */
+LAME_FLOAT
+ATHformula(SessionConfig_t const *cfg, LAME_FLOAT freq)
+{
+    LAME_FLOAT   ath;
+    switch (cfg->ATHtype) {
+    case 0:
+        ath = ATHformula_GB(freq, 9, 0.1, 24.0);
+        break;
+    case 1:
+        ath = ATHformula_GB(freq, -1, 0.1, 24.0); /*over sensitive, should probably be removed */
+        break;
+    case 2:
+        ath = ATHformula_GB(freq, 0, 0.1, 24.0);
+        break;
+    case 3:
+        ath = ATHformula_GB(freq, 1, 0.1, 24.0) + 6; /*modification of GB formula by Roel */
+        break;
+    case 4:
+        ath = ATHformula_GB(freq, cfg->ATHcurve, 0.1, 24.0);
+        break;
+    case 5:
+        ath = ATHformula_GB(freq, cfg->ATHcurve, 3.41, 16.1);
+        break;
+    default:
+        ath = ATHformula_GB(freq, 0, 0.1, 24.0);
+        break;
+    }
+    return ath;
+}
+
+/* see for example "Zwicker: Psychoakustik, 1982; ISBN 3-540-11401-7 */
+/**
+ * \internal
+ * \brief Convert a frequency in Hz to the Bark scale.
+ *
+ * On this scale, masking has about the same shape at every frequency, so one
+ * spreading function covers all frequencies. This is Zwicker's analytic
+ * approximation.
+ *
+ * \see s3_func(), init_numline()
+ */
+LAME_FLOAT
+freq2bark(LAME_FLOAT freq)
+{
+    /* input: freq in hz  output: barks */
+    if (freq < 0)
+        freq = 0;
+    freq = freq * 0.001;
+    return 13.0 * atan(.76 * freq) + 3.5 * atan(freq * freq / (7.5 * 7.5));
+}
+
+
+
+
+
+#define ABS(A) (((A)>0) ? (A) : -(A))
+
+int
+FindNearestBitrate(int bRate, /* legal rates from 8 to 320 */
+                   int version, int samplerate)
+{                       /* MPEG-1 or MPEG-2 LSF */
+    int     bitrate;
+    int     i;
+
+    if (samplerate < 16000)
+        version = 2;
+
+    bitrate = bitrate_table[version][1];
+
+    /* the distances in double, which holds every difference of two ints
+       exactly: bRate is whatever the caller set */
+    for (i = 2; i <= 14; i++) {
+        if (bitrate_table[version][i] > 0) {
+            if (ABS((double) bitrate_table[version][i] - bRate) < ABS((double) bitrate - bRate))
+                bitrate = bitrate_table[version][i];
+        }
+    }
+    return bitrate;
+}
+
+
+
+
+
+/* Used to find table index when
+ * we need bitrate-based values
+ * determined using tables
+ *
+ * bitrate in kbps
+ *
+ * Gabriel Bouvigne 2002-11-03
+ */
+int
+nearestBitrateFullIndex(int bitrate)
+{
+    int     lower_range = 0, lower_range_kbps = 0, upper_range = 0, upper_range_kbps = 0;
+
+
+    int     b;
+
+
+    /* We assume specified bitrate will be 320kbps */
+    upper_range_kbps = full_bitrate_table[16];
+    upper_range = 16;
+    lower_range_kbps = full_bitrate_table[16];
+    lower_range = 16;
+
+    /* Determine which significant bitrates the value specified falls between,
+     * if loop ends without breaking then we were correct above that the value was 320
+     */
+    for (b = 0; b < 16; b++) {
+        if ((Max(bitrate, full_bitrate_table[b + 1])) != bitrate) {
+            upper_range_kbps = full_bitrate_table[b + 1];
+            upper_range = b + 1;
+            lower_range_kbps = full_bitrate_table[b];
+            lower_range = (b);
+            break;      /* We found upper range */
+        }
+    }
+
+    /* Determine which range the value specified is closer to; the distances in
+       double, which holds every difference of two ints exactly */
+    if (((double) upper_range_kbps - bitrate) > ((double) bitrate - lower_range_kbps)) {
+        return lower_range;
+    }
+    return upper_range;
+}
+
+
+
+
+
+/** The sample rates of MP3, in Hz, from the lowest to the highest. */
+static const int mp3_samplerates[] =
+    { 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000 };
+
+/* map frequency to a valid MP3 sample frequency
+ *
+ * Robert Hegemann 2000-07-01
+ */
+int
+map2MP3Frequency(int freq)
+{
+    size_t  i;
+
+    for (i = 0; i + 1 < dimension_of(mp3_samplerates); i++) {
+        if (freq <= mp3_samplerates[i])
+            return mp3_samplerates[i];
+    }
+    return mp3_samplerates[dimension_of(mp3_samplerates) - 1];
+}
+
+/**
+ * \internal
+ * \brief Returns the highest MP3 sample rate that is not above \a freq.
+ * \param freq a sample rate in Hz.
+ * \return the MP3 sample rate in Hz. 0 when \a freq is below the lowest one.
+ */
+int
+floorMP3Frequency(int freq)
+{
+    size_t  i = dimension_of(mp3_samplerates);
+
+    while (i > 0) {
+        --i;
+        if (mp3_samplerates[i] <= freq)
+            return mp3_samplerates[i];
+    }
+    return 0;
+}
+
+int
+BitrateIndex(int bRate,      /* legal rates from 32 to 448 kbps */
+             int version,    /* MPEG-1 or MPEG-2/2.5 LSF */
+             int samplerate)
+{                       /* convert bitrate in kbps to index */
+    int     i;
+    if (samplerate < 16000)
+        version = 2;
+    for (i = 0; i <= 14; i++) {
+        if (bitrate_table[version][i] > 0) {
+            if (bitrate_table[version][i] == bRate) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+/* convert samp freq in Hz to index */
+
+int
+SmpFrqIndex(int sample_freq, int *const version)
+{
+    int     row, i;
+
+    /* Rows 0, 1 and 2 of the table are MPEG-2, MPEG-1 and MPEG-2.5. The
+       version bit is 0 for MPEG-2.5 too; the sample rate tells it apart. */
+    for (row = 0; row < 3; row++) {
+        for (i = 0; i < 3; i++) {
+            if (samplerate_table[row][i] == sample_freq) {
+                *version = (row == 1) ? 1 : 0;
+                return i;
+            }
+        }
+    }
+    *version = 0;
+    return -1;
+}
+
+
+/*****************************************************************************
+*
+*  End of bit_stream.c package
+*
+*****************************************************************************/
+
+
+
+
+
+
+
+
+
+
+/* resampling via FIR filter, blackman window */
+inline static LAME_FLOAT
+blackman(LAME_FLOAT x, LAME_FLOAT fcn, int l)
+{
+    /* This algorithm from:
+       SIGNAL PROCESSING ALGORITHMS IN FORTRAN AND C
+       S.D. Stearns and R.A. David, Prentice-Hall, 1992
+     */
+    LAME_FLOAT   bkwn, x2;
+    LAME_FLOAT const wcn = (PI * fcn);
+
+    x /= l;
+    if (x < 0)
+        x = 0;
+    if (x > 1)
+        x = 1;
+    x2 = x - .5;
+
+    bkwn = 0.42 - 0.5 * cos(2 * x * PI) + 0.08 * cos(4 * x * PI);
+    if (fabs(x2) < 1e-9)
+        return wcn / PI;
+    else
+        return (bkwn * sin(l * wcn * x2) / (PI * l * x2));
+
+
+}
+
+
+
+
+/* gcd - greatest common divisor */
+/* Joint work of Euclid and M. Hendry */
+
+static int
+gcd(int i, int j)
+{
+    /*    assert ( i > 0  &&  j > 0 ); */
+    return j ? gcd(j, i % j) : i;
+}
+
+
+
+
+#if LAME_ENABLE_MP3PRO
+/* 2:1, centered 129-tap Blackman FIR, cutoff 0.46 of input Nyquist.
+ * Fixed phase; normalized unity DC gain. No extra causal sample delay. */
+static const double mp3pro_halfband_fir[129] = {
+    6.7799897341198626e-20, 6.8859464294741708e-08, 4.4601463667458292e-06, 1.9232903696262872e-06,
+    -1.7748714333764656e-05, -1.27215954629447e-05, 3.7289715425667067e-05, 3.9400750421543484e-05,
+    -5.6921137308800119e-05, -8.7822205068587058e-05, 6.6691709547763497e-05, 0.0001610868676824978,
+    -5.3098209900781935e-05, -0.00025771144036430485, 1.9910310963183133e-18, 0.00036971679913064666,
+    0.00010958218935748121, -0.00048095649001823529, -0.00029067968768304708, 0.00056612554019582167,
+    0.00055267004970168407, -0.00059093876410139668, -0.00089493865373004673, 0.00051392566208325772,
+    0.0013024215579618477, -0.00029014284027850082, -0.0017417334331554131, -0.00012313855081741274,
+    0.0021586905114398627, 0.00075902531123919054, -0.0024780226029118618, -0.0016324637000555016,
+    0.0026059093623374413, 0.0027314543750807147, -0.0024356764905773859, -0.0040090966412988736,
+    0.0018565755116789178, 0.0053775648919038308, -0.000765097891926046, -0.006704933574413971,
+    -0.00092219065147628755, 0.0078153300549321514, 0.0032556910795776051, -0.008492170699256384,
+    -0.0062413098978626952, 0.0084831487283128851, 0.0098321391673374461, -0.0075039758316506446,
+    -0.013924709645896319, 0.0052350002505951176, 0.018360815146928604, -0.0012988785143052074,
+    -0.022935293701717319, -0.0048072847619376469, 0.027409434419817972, 0.013895510554601292,
+    -0.031528952952818962, -0.02761194938119799, 0.035044844946224792, 0.050245368752771254,
+    -0.037734979146107996, -0.097778662720134246, 0.039424100264048335, 0.31548816370887078,
+    0.46000014070472306, 0.31548816370887078, 0.039424100264048335, -0.097778662720134246,
+    -0.037734979146107996, 0.050245368752771254, 0.035044844946224799, -0.027611949381197994,
+    -0.031528952952818962, 0.013895510554601294, 0.027409434419817975, -0.0048072847619376477,
+    -0.022935293701717319, -0.0012988785143052076, 0.018360815146928604, 0.0052350002505951185,
+    -0.013924709645896325, -0.0075039758316506481, 0.0098321391673374531, 0.0084831487283128833,
+    -0.0062413098978626952, -0.0084921706992563857, 0.0032556910795776051, 0.0078153300549321549,
+    -0.00092219065147628831, -0.006704933574413971, -0.00076509789192604632, 0.0053775648919038325,
+    0.0018565755116789189, -0.0040090966412988779, -0.0024356764905773855, 0.0027314543750807147,
+    0.0026059093623374426, -0.0016324637000555027, -0.0024780226029118648, 0.00075902531123919054,
+    0.0021586905114398627, -0.00012313855081741283, -0.0017417334331554144, -0.00029014284027850109,
+    0.0013024215579618475, 0.00051392566208325783, -0.00089493865373004705, -0.00059093876410139679,
+    0.00055267004970168483, 0.00056612554019582265, -0.00029067968768304697, -0.00048095649001823529,
+    0.00010958218935748135, 0.00036971679913064688, 1.9910310963183164e-18, -0.00025771144036430463,
+    -5.3098209900781928e-05, 0.00016108686768249791, 6.6691709547763646e-05, -8.7822205068587288e-05,
+    -5.6921137308800221e-05, 3.9400750421543484e-05, 3.7289715425667006e-05, -1.2721595462944636e-05,
+    -1.7748714333764795e-05, 1.9232903696263143e-06, 4.4601463667458292e-06, 6.8859464294741708e-08,
+    6.7799897341198626e-20,
+};
+#endif
+
+static int
+fill_buffer_resample(lame_internal_flags * gfc,
+                     sample_t * outbuf,
+                     int desired_len, sample_t const *inbuf, int len, int *num_used, int ch)
+{
+    SessionConfig_t const *const cfg = &gfc->cfg;
+    EncStateVar_t *esv = &gfc->sv_enc;
+    double  resample_ratio = (double)cfg->samplerate_in / (double)cfg->samplerate_out;
+    int     BLACKSIZE;
+    LAME_FLOAT   offset;
+    int     i, j = 0, k;
+    int     filter_l;
+    int     alloc_failed;
+    LAME_FLOAT   fcn, intratio;
+    LAME_FLOAT  *inbuf_old;
+    int     bpc;             /* number of convolution functions to pre-compute */
+#if LAME_ENABLE_MP3PRO
+    int const pro = gfc->mp3pro_stream != NULL && cfg->samplerate_in == 2 * cfg->samplerate_out;
+#endif
+    bpc = cfg->samplerate_out / gcd(cfg->samplerate_out, cfg->samplerate_in);
+    if (bpc > BPC)
+        bpc = BPC;
+
+    intratio = (fabs(resample_ratio - floor(.5 + resample_ratio)) < FLT_EPSILON);
+    fcn = 1.00 / resample_ratio;
+    if (fcn > 1.00)
+        fcn = 1.00;
+    filter_l = RESAMPLE_FILTER_LENGTH; /* must be odd */
+    filter_l += intratio; /* unless resample_ratio=int, it must be even */
+
+
+#if LAME_ENABLE_MP3PRO
+    if (pro)
+        filter_l = 128;
+#endif
+    BLACKSIZE = filter_l + 1; /* size of data needed for FIR */
+
+    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
+     * Half-rate SBR has its own immutable FIR, not a Blackman table. */
+    int precompute_end = 2 * bpc;
+#if LAME_ENABLE_MP3PRO
+    if(pro)
+        precompute_end = -1;
+#endif
+    if (gfc->fill_buffer_resample_init == 0) {
+        esv->inbuf_old[0] = lame_calloc(sample_t, BLACKSIZE);
+        esv->inbuf_old[1] = lame_calloc(sample_t, BLACKSIZE);
+        for (i = 0; i <= precompute_end; ++i)
+            esv->blackfilt[i] = lame_calloc(sample_t, BLACKSIZE);
+
+        alloc_failed = (esv->inbuf_old[0] == NULL || esv->inbuf_old[1] == NULL);
+        for (i = 0; i <= precompute_end; ++i) {
+            if (esv->blackfilt[i] == NULL) {
+                alloc_failed = 1;
+            }
+        }
+        if (alloc_failed) {
+            if (esv->inbuf_old[0]) {
+                free(esv->inbuf_old[0]);
+                esv->inbuf_old[0] = 0;
+            }
+            if (esv->inbuf_old[1]) {
+                free(esv->inbuf_old[1]);
+                esv->inbuf_old[1] = 0;
+            }
+            for (i = 0; i <= precompute_end; ++i) {
+                if (esv->blackfilt[i]) {
+                    free(esv->blackfilt[i]);
+                    esv->blackfilt[i] = 0;
+                }
+            }
+            ERRORF(gfc, "Error: can't allocate resample buffers\n");
+            return -1;
+        }
+
+        esv->itime[0] = 0;
+        esv->itime[1] = 0;
+
+        /* precompute blackman filter coefficients */
+        for (j = 0; j <= precompute_end; j++) {
+            LAME_FLOAT   sum = 0.;
+            offset = (j - bpc) / (2. * bpc);
+            for (i = 0; i <= filter_l; i++)
+                sum += esv->blackfilt[j][i] = blackman(i - offset, fcn, filter_l);
+            for (i = 0; i <= filter_l; i++)
+                esv->blackfilt[j][i] /= sum;
+        }
+        j = 2 * bpc + 1;
+        gfc->fill_buffer_resample_init = 1;
+    }
+
+    inbuf_old = esv->inbuf_old[ch];
+
+    /* time of j'th element in inbuf = itime + j/ifreq; */
+    /* time of k'th element in outbuf   =  j/ofreq */
+#if LAME_ENABLE_MP3PRO
+    if(pro) {
+        /* Two independent output samples, each retaining the original
+         * ordered Double accumulation, without generic phase-table work. */
+        for(k = 0; k < desired_len; ++k) {
+            double sum = 0;
+            int first, old_count;
+
+            j = (int)floor(2.0 * k - esv->itime[ch]);
+            if(j + 64 >= len)
+                break;
+
+            first = j - 64;
+            old_count = first < 0 ? -first : 0;
+            assert(first + BLACKSIZE >= 0 && first + 128 < len);
+            if(first >= 0 && k + 1 < desired_len && j + 66 < len) {
+                double sum1 = 0;
+
+                for(i = 0; i < 129; ++i) {
+                    double const coeff = mp3pro_halfband_fir[i];
+
+                    sum += (double)inbuf[first + i] * coeff;
+                    sum1 += (double)inbuf[first + i + 2] * coeff;
+                }
+                outbuf[k++] = (sample_t)sum;
+                outbuf[k] = (sample_t)sum1;
+                j += 2;
+            } else {
+                for(i = 0; i < old_count && i < 129; ++i)
+                    sum += (double)inbuf_old[BLACKSIZE + first + i] * mp3pro_halfband_fir[i];
+                for(; i < 129; ++i)
+                    sum += (double)inbuf[first + i] * mp3pro_halfband_fir[i];
+                outbuf[k] = (sample_t)sum;
+            }
+        }
+    } else
+#endif
+    for (k = 0; k < desired_len; k++) {
+        double  time0 = k * resample_ratio; /* time of k'th output sample */
+        LAME_FLOAT   xvalue;
+        int     joff;
+
+        j = floor(time0 - esv->itime[ch]);
+
+        /* check if we need more input data */
+        if ((filter_l + j - filter_l / 2) >= len)
+            break;
+
+        /* blackman filter.  by default, window centered at j+.5(filter_l%2) */
+        /* but we want a window centered at time0.   */
+        offset = (time0 - esv->itime[ch] - (j + .5 * (filter_l % 2)));
+        /* offset is bounded to [-0.5, +0.5) by construction, so joff below
+           always lands within blackfilt[0 .. 2*bpc] and never over-indexes
+           the table: for a non-integer resample ratio filter_l is odd, making
+           offset the fractional part of (time0 - itime) minus 0.5; for a
+           (near-)integer ratio the intratio branch above is only taken when
+           the ratio is an *exact* integer (samplerate_in an exact multiple of
+           samplerate_out), where offset is identically 0.  Sample rates are
+           always integers, so no runtime bounds guard is needed here - the
+           assert is a development-time sanity check, compiled out under NDEBUG. */
+        assert(fabs(offset) <= .501);
+
+        /* find the closest precomputed window for this offset: */
+        joff = floor((offset * 2 * bpc) + bpc + .5);
+
+        xvalue = 0.;
+        for (i = 0; i <= filter_l; ++i) {
+            int const j2 = i + j - filter_l / 2;
+            sample_t y;
+            assert(j2 < len);
+            assert(j2 + BLACKSIZE >= 0);
+            y = (j2 < 0) ? inbuf_old[BLACKSIZE + j2] : inbuf[j2];
+#ifdef PRECOMPUTE
+            xvalue += y * esv->blackfilt[joff][i];
+#else
+            xvalue += y * blackman(i - offset, fcn, filter_l); /* very slow! */
+#endif
+        }
+        outbuf[k] = xvalue;
+    }
+
+
+    /* k = number of samples added to outbuf */
+    /* last k sample used data from [j-filter_l/2,j+filter_l-filter_l/2]  */
+
+    /* how many samples of input data were used:  */
+    *num_used = Min(len, filter_l + j - filter_l / 2);
+
+    /* adjust our input time counter.  Incriment by the number of samples used,
+     * then normalize so that next output sample is at time 0, next
+     * input buffer is at time itime[ch] */
+    esv->itime[ch] += *num_used - k * resample_ratio;
+
+    /* save the last BLACKSIZE samples into the inbuf_old buffer */
+    if (*num_used >= BLACKSIZE) {
+        for (i = 0; i < BLACKSIZE; i++)
+            inbuf_old[i] = inbuf[*num_used + i - BLACKSIZE];
+    }
+    else {
+        /* shift in *num_used samples into inbuf_old  */
+        int const n_shift = BLACKSIZE - *num_used; /* number of samples to shift */
+
+        /* shift n_shift samples by *num_used, to make room for the
+         * num_used new samples */
+        for (i = 0; i < n_shift; ++i)
+            inbuf_old[i] = inbuf_old[i + *num_used];
+
+        /* shift in the *num_used samples */
+        for (j = 0; i < BLACKSIZE; ++i, ++j)
+            inbuf_old[i] = inbuf[j];
+
+        assert(j == *num_used);
+    }
+    return k;           /* return the number samples created at the new samplerate */
+}
+
+int
+isResamplingNecessary(SessionConfig_t const* cfg)
+{
+    return cfg->samplerate_in != cfg->samplerate_out ? 1 : 0;
+}
+
+/* copy in new samples from in_buffer into mfbuf, with resampling
+   if necessary.  n_in = number of samples from the input buffer that
+   were used.  n_out = number of samples copied into mfbuf  */
+
+int
+fill_buffer(lame_internal_flags * gfc,
+            sample_t * const mfbuf[2], sample_t const * const in_buffer[2], int nsamples, int *n_in, int *n_out)
+{
+    SessionConfig_t const *const cfg = &gfc->cfg;
+    int     mf_size = gfc->sv_enc.mf_size;
+    int     framesize = SAMPLES_PER_GRANULE * cfg->mode_gr;
+    int     nout, ch = 0;
+    int     nch = cfg->channels_out;
+
+    /* copy in new samples into mfbuf, with resampling if necessary */
+    if (gfc->sv_enc.src) {
+        sample_t *out[2] = { &mfbuf[0][mf_size], &mfbuf[1][mf_size] };
+        *n_out = lame_src_process(gfc->sv_enc.src, out, in_buffer, nsamples, framesize, n_in);
+    }
+    else if (isResamplingNecessary(cfg)) {
+        do {
+            nout =
+                fill_buffer_resample(gfc, &mfbuf[ch][mf_size],
+                                     framesize, in_buffer[ch], nsamples, n_in, ch);
+            if (nout < 0) {
+                return -1;
+            }
+        } while (++ch < nch);
+        *n_out = nout;
+    }
+    else {
+        nout = Min(framesize, nsamples);
+        do {
+            memcpy(&mfbuf[ch][mf_size], &in_buffer[ch][0], nout * sizeof(mfbuf[0][0]));
+        } while (++ch < nch);
+        *n_out = nout;
+        *n_in = nout;
+    }
+    return 0;
+}
+
+
+
+
+
+
+
+/***********************************************************************
+*
+*  Message Output
+*
+***********************************************************************/
+
+void
+lame_report_def(const char *format, va_list args)
+{
+    (void) vfprintf(stderr, format, args);
+    fflush(stderr); /* an debug function should flush immediately */
+}
+
+void 
+lame_report_fnc(lame_report_function print_f, const char *format, ...)
+{
+    if (print_f) {
+        va_list args;
+        va_start(args, format);
+        print_f(format, args);
+        va_end(args);
+    }
+}
+
+
+void
+lame_debugf(const lame_internal_flags* gfc, const char *format, ...)
+{
+    if (gfc && gfc->report_dbg) {
+        va_list args;
+        va_start(args, format);
+        gfc->report_dbg(format, args);
+        va_end(args);
+    }
+}
+
+
+void
+lame_msgf(const lame_internal_flags* gfc, const char *format, ...)
+{
+    if (gfc && gfc->report_msg) {
+        va_list args;
+        va_start(args, format);
+        gfc->report_msg(format, args);
+        va_end(args);
+    }
+}
+
+
+void
+lame_errorf(const lame_internal_flags* gfc, const char *format, ...)
+{
+    if (gfc && gfc->report_err) {
+        va_list args;
+        va_start(args, format);
+        gfc->report_err(format, args);
+        va_end(args);
+    }
+}
+
+
+
+/***********************************************************************
+ *
+ *      routines to detect CPU specific features like SSE2, AVX2
+ *
+ *  donated by Frank Klemm
+ *  added Robert Hegemann 2000-10-10
+ *
+ ***********************************************************************/
+
+/* Two separate questions, and conflating them is how the vector routines
+ * ended up compiled but unreachable:
+ *
+ *   - may the compiler emit these instructions here unconditionally?  That
+ *     is a property of the target baseline, and every toolchain publishes it
+ *     under a name of its own.
+ *   - does the CPU running this binary have them?  That is a runtime
+ *     question, and only worth asking when the answer above is no.
+ */
+#if defined( __SSE2__ )                                       /* GCC, Clang */ \
+ || defined( _M_X64 ) || defined( _M_AMD64 )                  /* MSVC x64   */ \
+ || (defined( _M_IX86_FP ) && _M_IX86_FP >= 2)                /* MSVC /arch */
+#define LAME_BASELINE_SSE2 1
+#endif
+#if defined( __AVX2__ )
+#define LAME_BASELINE_AVX2 1
+#endif
+/* LAME_TARGET_X86 and the LAME_CPU_SUPPORTS macro come from util.h,
+   where the vector ladder and the unit tests need them too.  MSVC has neither
+   builtin and answers from CPUID instead. */
+#if defined( LAME_TARGET_X86 ) && defined( _MSC_VER )
+# include <intrin.h>
+# define LAME_CPUID_MSVC 1
+#endif
+
+#if defined( LAME_CPUID_MSVC )
+/* Feature bits of the EDX result of CPUID leaf 1. */
+enum {
+    CPUID1_EDX_SSE2 = 26
+};
+
+/* The wide registers take three answers rather than one: the CPU has to
+ * carry the instructions, the operating system has to preserve the wider
+ * register state across a context switch, and only then may the state bits
+ * be read at all.  A test that asks the first question alone reports yes on
+ * a system where the registers are silently corrupted.
+ */
+enum {
+    CPUID1_ECX_OSXSAVE = 27,
+    CPUID7_EBX_AVX2 = 5,
+    XCR0_SSE_AND_AVX_STATE = 0x6
+};
+
+static int
+cpuid_feature_edx(int bit)
+{
+    int     regs[4];
+    __cpuid(regs, 0);
+    if (regs[0] < 1)
+        return 0;
+    __cpuid(regs, 1);
+    return (regs[3] >> bit) & 1;
+}
+
+
+static int
+cpuid_feature_avx2(void)
+{
+    int     regs[4];
+    __cpuid(regs, 0);
+    if (regs[0] < 7)
+        return 0;
+    __cpuid(regs, 1);
+    if (((regs[2] >> CPUID1_ECX_OSXSAVE) & 1) == 0)
+        return 0;
+    if ((_xgetbv(0) & XCR0_SSE_AND_AVX_STATE) != XCR0_SSE_AND_AVX_STATE)
+        return 0;
+    __cpuidex(regs, 7, 0);
+    return (regs[1] >> CPUID7_EBX_AVX2) & 1;
+}
+
+
+#endif
+
+/* __builtin_cpu_supports() is documented to return nonzero, not one, and GCC
+ * really does return a bitmask (sse2 -> 16).  These results feed single-bit
+ * fields, so every one of them is normalised here rather than at the caller.
+ */
+int
+has_SSE2(void)
+{
+#if defined( LAME_BASELINE_SSE2 )
+    return 1;
+#elif defined( LAME_CPUID_MSVC )
+    return cpuid_feature_edx(CPUID1_EDX_SSE2);
+#elif defined( LAME_CPU_SUPPORTS )
+    return __builtin_cpu_supports("sse2") != 0;
+
+#else
+    return 0;           /* don't know, assume not */
+#endif
+}
+
+int
+has_AVX2(void)
+{
+#if defined( LAME_BASELINE_AVX2 )
+    return 1;
+#elif defined( LAME_CPUID_MSVC )
+    return cpuid_feature_avx2();
+#elif defined( LAME_CPU_SUPPORTS )
+    return __builtin_cpu_supports("avx2") != 0;
+
+#else
+    return 0;           /* don't know, assume not */
+#endif
+}
+
+/** Return whether AVX registers are usable on this processor and OS. */
+int
+has_AVX(void)
+{
+#if defined(LAME_CPUID_MSVC)
+    int regs[4];
+    __cpuid(regs, 0);
+    if (regs[0] < 1) return 0;
+    __cpuid(regs, 1);
+    if ((regs[2] & ((1 << 27) | (1 << 28))) != ((1 << 27) | (1 << 28))) return 0;
+    return (_xgetbv(0) & 6) == 6;
+#elif defined(LAME_CPU_SUPPORTS)
+    return __builtin_cpu_supports("avx") != 0;
+#else
+    return 0;
+#endif
+}
+
+/** AVX2 tier also requires FMA3 for its reconstruction-error kernel. */
+int
+has_AVX2_FMA(void)
+{
+#if defined(LAME_CPUID_MSVC)
+    int regs[4];
+    if (!has_AVX() || !has_AVX2()) return 0;
+    __cpuid(regs, 1);
+    return (regs[2] & (1 << 12)) != 0;
+#elif defined(LAME_CPU_SUPPORTS)
+    return __builtin_cpu_supports("avx2") != 0 && __builtin_cpu_supports("fma") != 0;
+#else
+    return 0;
+#endif
+}
+
+/** @internal
+ * The vector routine sets of this build.  All code reads this table to find
+ * out how many sets the build has, their names, whether a name is valid,
+ * whether this CPU can run a set, and which set an encode uses.  Because
+ * there is only one table, the sets that the library reports always match the
+ * sets that the encoder can use.
+ *
+ * The order is ascending capability, and the public API promises this order:
+ * index count-1 is the widest set of this build, so "the best available" is
+ * found from the end.  The names are the identifiers that the API takes:
+ * lowercase, and the real instruction set, not a family, so SSE2 and not SSE.
+ * For display, the name is converted to uppercase; there is no second string.
+ *
+ * On x86 the tiers are scalar, SSE2, AVX and AVX2/FMA3.
+ * Other architectures use scalar processing.
+ */
+static const struct {
+    const char *name;
+    vector_impl_t impl;
+    int     (*available)(void);
+} vector_impl_table[] = {
+#if defined(LAME_F64_X86)
+    { "sse2", VECTOR_IMPL_SSE2, has_SSE2 },
+    { "avx", VECTOR_IMPL_AVX, has_AVX },
+    { "avx2", VECTOR_IMPL_AVX2, has_AVX2_FMA },
+#endif
+    { 0, VECTOR_IMPL_NONE, 0 }  /* C89 forbids an empty initialiser, and a
+                                   build with no vector routines at all needs
+                                   this array to exist anyway. */
+};
+
+/** @internal
+ * Every name LAME knows, on any architecture and in any configuration.
+ *
+ * The table above lists the sets this build has.  This list has every set
+ * name LAME uses, so that an error can give the reason.  A name in this list
+ * but not in the table is not compiled into this build (rebuild, or use
+ * another binary).  A name in neither list is wrong, for example a typo.
+ *
+ * These are plain strings, because the list must also name sets that this
+ * architecture does not have, and their vector_impl_t values do not exist
+ * here.
+ *
+ * The two lists can differ.  Every name in the table must also be in this
+ * list.  test_vector_ladder.c checks this for the sets that a build compiles.
+ */
+static const char *const vector_impl_known_names[] = {
+    "sse2", "avx", "avx2", 0
+};
+
+/* Exact match within the bound every name is required to fit: both strings
+   are terminated inside it, so the comparison stops at the first difference
+   or at a terminator and neither is read past its own end. */
+static int
+name_equals(const char *name, const char *known)
+{
+    return strncmp(name, known, VECTOR_IMPL_NAME_MAX) == 0;
+}
+
+/* Whether LAME knows the name at all, whatever this build compiled. */
+int
+vector_impl_known(const char *name)
+{
+    int     i;
+
+    if (name == 0)
+        return 0;
+    for (i = 0; vector_impl_known_names[i] != 0; ++i) {
+        if (name_equals(name, vector_impl_known_names[i]))
+            return 1;
+    }
+    return 0;
+}
+
+/* The sentinel is not a set, so it is not counted. */
+int
+vector_impl_count(void)
+{
+    return (int) (sizeof vector_impl_table / sizeof vector_impl_table[0]) - 1;
+}
+
+const char *
+vector_impl_name_at(int index)
+{
+    if (index < 0 || index >= vector_impl_count())
+        return 0;
+    return vector_impl_table[index].name;
+}
+
+/* 1 and *impl set when the name is one this build carries, 0 otherwise. */
+int
+vector_impl_from_name(const char *name, vector_impl_t * impl)
+{
+    int     i;
+    int const n = vector_impl_count();
+
+    if (name == 0)
+        return 0;
+    for (i = 0; i < n; ++i) {
+        if (name_equals(name, vector_impl_table[i].name)) {
+            *impl = vector_impl_table[i].impl;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether the processor running this can execute that set.  VECTOR_IMPL_NONE
+   is the scalar code, which every machine can run. */
+int
+vector_impl_supported(vector_impl_t impl)
+{
+    int     i;
+    int const n = vector_impl_count();
+
+    if (impl == VECTOR_IMPL_NONE)
+        return 1;
+    for (i = 0; i < n; ++i) {
+        if (vector_impl_table[i].impl == impl)
+            return vector_impl_table[i].available() != 0;
+    }
+    return 0;
+}
+
+/** @internal
+ * Decide, once, which set this instance runs.
+ *
+ * @p request is VECTOR_IMPL_AUTO, or a set that was checked when it was
+ * selected.  With AUTO the result is the widest set of the machine that the
+ * deprecated asm_optimizations mask still allows.  The output of the encoder
+ * must not depend on which of the two APIs a caller used.
+ */
+void
+vector_impl_init(lame_internal_flags * gfc, int request)
+{
+    int     i;
+
+    if (request != VECTOR_IMPL_AUTO) {
+        gfc->vector_impl = (vector_impl_t) request;
+        return;
+    }
+    gfc->vector_impl = VECTOR_IMPL_NONE;
+    /* Walk down from the widest: the first the machine offers wins.  The
+       CPU_features bits are already masked by the legacy enable flags. */
+    for (i = vector_impl_count() - 1; i >= 0; --i) {
+        switch (vector_impl_table[i].impl) {
+#if defined(LAME_F64_X86)
+        case VECTOR_IMPL_AVX2:
+            if (gfc->CPU_features.AVX2) {
+                gfc->vector_impl = VECTOR_IMPL_AVX2;
+                return;
+            }
+            break;
+        case VECTOR_IMPL_AVX:
+            if (gfc->CPU_features.AVX) {
+                gfc->vector_impl = VECTOR_IMPL_AVX;
+                return;
+            }
+            break;
+#endif
+#if defined(LAME_F64_X86)
+        case VECTOR_IMPL_SSE2:
+            if (gfc->CPU_features.SSE2) {
+                gfc->vector_impl = VECTOR_IMPL_SSE2;
+                return;
+            }
+            break;
+#endif
+        default:
+            break;
+        }
+    }
+}
+
+vector_impl_t
+vector_implementation(lame_internal_flags const *gfc)
+{
+    return gfc->vector_impl;
+}
+
+const char *
+vector_impl_name(vector_impl_t impl)
+{
+    int     i;
+    int const n = vector_impl_count();
+
+    for (i = 0; i < n; ++i) {
+        if (vector_impl_table[i].impl == impl)
+            return vector_impl_table[i].name;
+    }
+    return "none";
+}
+
+/* Upper-case @p name into @p buf, returning how many characters were written
+   - never more than size-1, and the result is always terminated.  Callers
+   that go on to assemble a longer string take the length from here rather
+   than measuring the buffer afterwards. */
+static size_t
+display_name(const char *name, char *buf, size_t size)
+{
+    size_t  i;
+
+    for (i = 0; i + 1 < size && name[i] != '\0'; ++i)
+        buf[i] = (char) toupper((unsigned char) name[i]);
+    buf[i] = '\0';
+    return i;
+}
+
+/** @internal
+ * The display form of a set: the identifier in uppercase.
+ *
+ * There is no second string per set.  One name is stored, in the form that
+ * the API takes, and the display form comes from it.  So the two cannot
+ * differ, and a new set needs one string.
+ */
+const char *
+vector_impl_display(const char *name, char *buf, size_t size)
+{
+    if (name == 0 || buf == 0 || size == 0)
+        return "";
+    (void) display_name(name, buf, size);
+    return buf;
+}
+
+/** @internal
+ * The sets of this build that the processor can also run, in display form,
+ * in table order, separated by commas.
+ *
+ * Both conditions are needed.  A set that the build does not have cannot run
+ * on any processor.  A set that the processor does not have cannot run in any
+ * build.  The rest is exactly what lame_set_vector_routines() accepts here.
+ *
+ * The result is empty when there are none, which is a normal result.  Each
+ * entry is added whole or not at all.
+ */
+const char *
+vector_impl_available_list(char *buf, size_t size)
+{
+    int     i;
+    int const n = vector_impl_count();
+    size_t  used = 0;   /* characters written, terminator excluded */
+
+    if (buf == 0 || size == 0)
+        return "";
+    buf[0] = '\0';
+    for (i = 0; i < n; ++i) {
+        char    disp[VECTOR_IMPL_NAME_MAX];
+        size_t  sep, len;
+
+        if (!vector_impl_supported(vector_impl_table[i].impl))
+            continue;
+        sep = (used > 0) ? 2 : 0;
+        len = display_name(vector_impl_table[i].name, disp, sizeof disp);
+        /* Whole entries only.  A truncated instruction-set name would read as
+           a different one, so a name that does not fit ends the list. */
+        if (used + sep + len + 1 > size)
+            break;
+        if (sep > 0) {
+            strncat(buf, ", ", size - used - 1);
+            used += sep;
+        }
+        strncat(buf, disp, size - used - 1);
+        used += len;
+    }
+    return buf;
+}
+
+void
+disable_FPE(void)
+{
+/* extremly system dependent stuff, move to a lib to make the code readable */
+/*==========================================================================*/
+
+
+
+    /*
+     *  Disable floating point exceptions
+     */
+
+
+
+
+#if defined(__FreeBSD__) && defined(FP_X_INV) && defined(FP_X_DZ)
+    {
+        /* seet floating point mask to the Linux default */
+        fp_except_t mask;
+        mask = fpgetmask();
+        /* if bit is set, we get SIGFPE on that error! */
+        fpsetmask(mask & ~(FP_X_INV | FP_X_DZ));
+        /*  DEBUGF("FreeBSD mask is 0x%x\n",mask); */
+    }
+#endif
+
+#if defined(__riscos__) && !defined(ABORTFP)
+    /* Disable FPE's under RISC OS */
+    /* if bit is set, we disable trapping that error! */
+    /*   _FPE_IVO : invalid operation */
+    /*   _FPE_DVZ : divide by zero */
+    /*   _FPE_OFL : overflow */
+    /*   _FPE_UFL : underflow */
+    /*   _FPE_INX : inexact */
+    DisableFPETraps(_FPE_IVO | _FPE_DVZ | _FPE_OFL);
+#endif
+
+    /*
+     *  Debugging stuff
+     *  The default is to ignore FPE's, unless compiled with -DABORTFP
+     *  so add code below to ENABLE FPE's.
+     */
+
+#if defined(ABORTFP)
+#if defined(_MSC_VER)
+    {
+#include <float.h>
+        unsigned int mask;
+        mask = _controlfp(0, 0);
+        mask &= ~(_EM_OVERFLOW | _EM_UNDERFLOW | _EM_ZERODIVIDE | _EM_INVALID);
+        mask = _controlfp(mask, _MCW_EM);
+    }
+#elif defined(__CYGWIN__)
+#  define LAME_X87_GETCW(cw) __asm__ ("fnstcw %0" : "=m" (*&cw))
+#  define LAME_X87_SETCW(cw) __asm__ ("fldcw %0" : : "m" (*&cw))
+
+/* x87 control word: the mask bits of three exceptions */
+#  define LAME_X87_MASK_OVERFLOW    0x00000008
+#  define LAME_X87_MASK_ZERODIVIDE  0x00000004
+#  define LAME_X87_MASK_INVALID     0x00000001
+    {
+        unsigned int mask;
+        LAME_X87_GETCW(mask);
+        /* Set the FPU control word to abort on most FPEs */
+        mask &= ~(LAME_X87_MASK_OVERFLOW | LAME_X87_MASK_ZERODIVIDE | LAME_X87_MASK_INVALID);
+        LAME_X87_SETCW(mask);
+    }
+# elif defined(HAVE_FENV_H) && defined(HAVE_FEENABLEEXCEPT)
+    {
+        /*
+         * feenableexcept() reaches the systems the x87 path below cannot -
+         * the BSDs, and Linux on anything without an x87. Whether anything
+         * then traps is the hardware's business: an AArch64 implementation
+         * need not offer trapping exceptions, and there the call succeeds
+         * and execution continues past the division.
+         */
+        (void) feenableexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW);
+    }
+# elif defined(HAVE_FPU_CONTROL_H)
+    {
+
+#  include <fpu_control.h>
+/*
+ * <fpu_control.h> exists wherever the C library is glibc - Android and musl
+ * say __linux__ and do not have it. The mask names below are the x87 ones,
+ * and glibc ships the header without them on architectures that have no x87,
+ * so the body is compiled only where they turn up.
+ */
+#  if defined(_FPU_MASK_IM) && defined(_FPU_MASK_ZM) && defined(_FPU_MASK_OM)
+#   ifdef _FPU_GETCW
+#    define LAME_X87_GETCW(cw) _FPU_GETCW(cw)
+#else
+#    define LAME_X87_GETCW(cw) __asm__ ("fnstcw %0" : "=m" (*&cw))
+#   endif
+#   ifdef _FPU_SETCW
+#    define LAME_X87_SETCW(cw) _FPU_SETCW(cw)
+#else
+#    define LAME_X87_SETCW(cw) __asm__ ("fldcw %0" : : "m" (*&cw))
+#   endif
+
+        /*
+         * Set the mask to abort on most FPE's
+         * if bit is set, we _mask_ SIGFPE on that error!
+         *  mask &= ~( _FPU_MASK_IM | _FPU_MASK_ZM | _FPU_MASK_OM | _FPU_MASK_UM );
+         */
+
+        unsigned int mask;
+        LAME_X87_GETCW(mask);
+        mask &= ~(_FPU_MASK_IM | _FPU_MASK_ZM | _FPU_MASK_OM);
+        LAME_X87_SETCW(mask);
+#  endif
+    }
+#endif
+#endif /* ABORTFP */
+}
+
+
+
+
+
+/* end of util.c */

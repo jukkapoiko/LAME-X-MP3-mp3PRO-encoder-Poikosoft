@@ -1,0 +1,12 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+
+Name: LAME-X
+Description: LAME eXtended MP3 and mp3PRO encoder library
+Version: @PACKAGE_VERSION@
+Requires.private: @PC_REQUIRES_PRIVATE@
+Libs: -L${libdir} -lmp3lamex
+Libs.private: @PC_LIBS_PRIVATE@
+Cflags: -I${includedir}/lamex
