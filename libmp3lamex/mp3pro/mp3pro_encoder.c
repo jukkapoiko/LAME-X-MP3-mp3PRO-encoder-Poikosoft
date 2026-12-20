@@ -1393,7 +1393,7 @@ static unsigned crc7(const uint8_t *p, size_t bytes, int channels) {
 /* Self-contained headers and first envelopes, independent channel grids,
  * intra-frame time/frequency differentials and optional wave data. */
 static int packet_write_mode(const struct mp3pro_encoder *enc, const struct envelope_plan *const plan[2],
-                             uint8_t *packet, size_t capacity, int coupled) {
+                             uint8_t *packet, size_t capacity, int coupled, int lc_mode) {
     struct writer w = { { 0 }, 0, 0, packet == NULL };
     const struct mp3pro_bands *b = &enc->bands;
     size_t n;
@@ -1415,7 +1415,7 @@ static int packet_write_mode(const struct mp3pro_encoder *enc, const struct enve
     put(&w, 1, 1); /* frequency-table parameters follow */
     put(&w, plan[0]->limiter != 2, 1); /* explicit limiter only when nondefault */
     if (enc->channels == 1)
-        put(&w, (unsigned)enc->lc_mode, 2); /* LC-Stereo mode */
+        put(&w, (unsigned)lc_mode, 2); /* LC-Stereo mode */
     put(&w, (unsigned)b->freq_scale, 2);
     put(&w, (unsigned)b->alter, 1);
     put(&w, (unsigned)b->noise_bands, 2);
@@ -1427,7 +1427,7 @@ static int packet_write_mode(const struct mp3pro_encoder *enc, const struct enve
         put(&w, 0, 1);
     }
     put(&w, 1, 1); /* continuity */
-    put(&w, (unsigned)(enc->channels == 1 ? enc->lc_mode != 0 : coupled), 1);
+    put(&w, (unsigned)(enc->channels == 1 ? lc_mode != 0 : coupled), 1);
     for (ch = 0; ch < (coupled ? 1 : enc->channels); ++ch) {
         if (plan[ch]->split) {
             put(&w, 2, 2); /* VARFIX, no overlap */
@@ -1540,6 +1540,33 @@ static int packet_write_mode(const struct mp3pro_encoder *enc, const struct enve
     return (int)n;
 }
 
+/** \internal Build a complete, independent silent LC-Stereo segment for the
+ * leading VBRI info frame, without advancing encoder analysis state.
+ * \param enc  Initialized mono-core LC-Stereo encoder.
+ * \param packet  Output buffer.
+ * \param capacity  Available bytes before VBRI.
+ * \return Segment size, or -1 if it cannot be written.
+ */
+int mp3pro_encoder_lc_info_packet(const struct mp3pro_encoder *enc, uint8_t *packet, size_t capacity) {
+    struct envelope_plan quiet = { 0 };
+    const struct envelope_plan *plan[2] = { &quiet, NULL };
+    int n;
+
+    if(!enc || enc->channels != 1 || !packet)
+        return -1;
+    quiet.invf = 2;
+    quiet.limiter = 2;
+    for(int i = 0; i < enc->bands.nq; ++i)
+        quiet.noise[0][i] = 30;
+
+    /* LC mode 1, FIXFIX, one low-resolution frequency-coded envelope.
+     * The same packet writer and CRC as the audio stream are used. */
+    n = packet_write_mode(enc, plan, packet, capacity, 0, 1);
+    if(n > 0)
+        set_bits(packet, 13, crc7(packet, (size_t)n, 1), 7);
+    return n;
+}
+
 /* Lossless parameter coupling only: choose a shorter packet when the
  * independent plans have exactly the same quantized energy/noise and grid.
  * This cannot change the modeled per-channel target or inverse filtering.
@@ -1568,12 +1595,12 @@ static int packet_can_couple(const struct mp3pro_encoder *enc, const struct enve
 static int packet_write(const struct mp3pro_encoder *enc, const struct envelope_plan *const plan[2],
                         uint8_t *packet, size_t capacity) {
     uint8_t trial[257];
-    int n = packet_write_mode(enc, plan, packet, capacity, 0);
+    int n = packet_write_mode(enc, plan, packet, capacity, 0, enc->lc_mode);
     int m;
 
     if(!packet_can_couple(enc, plan))
         return n;
-    m = packet_write_mode(enc, plan, packet ? trial : NULL, capacity, 1);
+    m = packet_write_mode(enc, plan, packet ? trial : NULL, capacity, 1, enc->lc_mode);
     if (m >= 0 && (n < 0 || m < n)) {
         if(packet)
             memcpy(packet, trial, (size_t)m);
@@ -1637,7 +1664,7 @@ static int candidate_size(const struct mp3pro_encoder *enc, const struct envelop
             n = -1;
     }
     if(packet_can_couple(enc, plan)) {
-        int m = packet_write_mode(enc, plan, NULL, capacity, 1);
+        int m = packet_write_mode(enc, plan, NULL, capacity, 1, enc->lc_mode);
         if(m >= 0 && (n < 0 || m < n))
             return m;
     }

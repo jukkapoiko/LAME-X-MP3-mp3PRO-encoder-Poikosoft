@@ -72,6 +72,9 @@ struct mp3pro_stream {
     int channels, lc_stereo, packet_frame, packet_size, max_reserve;
     int lc_rate;
     uint8_t packet[256];
+    /* MPEG-2 mono side info ends at 15 with MPEG CRC, VBRI starts at 36. */
+    uint8_t lc_info_packet[21];
+    int lc_info_size;
     int64_t consumed, original_samples;
     /* Exact cumulative carrier bytes, including the leading tag frame.
      * Downsample group endpoints in-place as the stream grows. */
@@ -364,6 +367,14 @@ int mp3pro_stream_prepare(lame_global_flags *gfp)
         free(s);
         return -1;
     }
+    if(lc) {
+        s->lc_info_size = mp3pro_encoder_lc_info_packet(s->encoder, s->lc_info_packet, sizeof(s->lc_info_packet));
+        if(s->lc_info_size < 4 || (size_t)s->lc_info_size > sizeof(s->lc_info_packet)) {
+            mp3pro_encoder_close(s->encoder);
+            free(s);
+            return -1;
+        }
+    }
     mp3pro_encoder_set_variable_quality(s->encoder, variable && gfp->VBR != vbr_abr);
     s->channels = lc ? 1 : channels;
     s->lc_stereo = lc;
@@ -587,6 +598,18 @@ int mp3pro_stream_finish(lame_internal_flags *gfc)
     gfc->ov_enc.encoder_delay = TAG_DELAY;
     gfc->ov_enc.encoder_padding = (int)padding;
     return 0;
+}
+
+/** \internal Return the instance-local LC-Stereo info segment.
+ * \param gfc  Encoder state.
+ * \param size  Receives the number of segment bytes (zero for other modes).
+ * \return Segment pointer, or NULL for non-LC streams.
+ */
+const uint8_t *mp3pro_stream_lc_info_packet(const lame_internal_flags *gfc, size_t *size) {
+    const struct mp3pro_stream *s = gfc->mp3pro_stream;
+
+    *size = s && s->lc_stereo ? (size_t)s->lc_info_size : 0;
+    return *size ? s->lc_info_packet : NULL;
 }
 
 int64_t mp3pro_stream_original_samples(lame_internal_flags const *gfc)

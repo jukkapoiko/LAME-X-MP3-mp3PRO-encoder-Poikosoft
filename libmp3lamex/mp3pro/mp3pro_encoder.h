@@ -43,6 +43,8 @@ struct mp3pro_encoder *mp3pro_encoder_open(int rate, int channels);
 struct mp3pro_encoder *mp3pro_encoder_open_bitrate(int rate, int channels, int kbps);
 struct mp3pro_encoder *mp3pro_encoder_open_lc(int rate, int kbps);
 int mp3pro_encoder_set_lc_mode(struct mp3pro_encoder *enc, int mode);
+/* Complete independent LC-Stereo packet for the silent VBRI info frame. */
+int mp3pro_encoder_lc_info_packet(const struct mp3pro_encoder *enc, uint8_t *packet, size_t capacity);
 /* Private dispatch; tier 0/1/2/3 = Scalar/SSE2/AVX/AVX2+FMA3.
  * Caller has already checked CPU and OS support. */
 void mp3pro_encoder_set_simd(struct mp3pro_encoder *enc, int tier);
