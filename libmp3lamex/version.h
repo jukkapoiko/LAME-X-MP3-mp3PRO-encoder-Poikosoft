@@ -35,7 +35,7 @@
 #define LAME_STR_(x)  #x
 #define LAME_STR(x)   LAME_STR_(x)
 
-# define LAME_URL              "https://lame.sourceforge.io"
+# define LAME_URL              "https://github.com/jukkapoiko/LAME-X-MP3-mp3PRO-encoder-Poikosoft"
 
 
 # define LAME_MAJOR_VERSION      4 /* Major version number */
