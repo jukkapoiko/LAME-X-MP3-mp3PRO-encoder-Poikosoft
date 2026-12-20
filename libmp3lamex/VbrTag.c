@@ -85,9 +85,20 @@ pro_vbri_placeholder(lame_internal_flags const *gfc, unsigned char *buffer)
     SessionConfig_t const *cfg = &gfc->cfg;
     int off = cfg->sideinfo_len;
 
-    buffer[off] = cfg->channels_out == 1 ? 0xd0 : 0xc0;
-    buffer[off + 1] = 0x1e;
-    buffer[off + 2] = 0xe8;
+    size_t lc_size;
+    const uint8_t *lc_packet = mp3pro_stream_lc_info_packet(gfc, &lc_size);
+
+    /* A short CRC-valid marker alone does not announce LC-Stereo to
+     * legacy decoders. The complete independent packet fits before VBRI
+     * without changing the metadata layout or the MPEG audio frames. */
+    if(lc_packet && off <= 36 && lc_size <= (size_t)(36 - off)) {
+        memcpy(buffer + off, lc_packet, lc_size);
+    }
+    else {
+        buffer[off] = cfg->channels_out == 1 ? 0xd0 : 0xc0;
+        buffer[off + 1] = 0x1e;
+        buffer[off + 2] = 0xe8;
+    }
     memcpy(buffer + 36, "VBRI", 4);
     put_be16(buffer + 40, 1);
     /* Preserve the tested VBRI delay convention. Independent LAME delay

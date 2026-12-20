@@ -690,6 +690,7 @@ extern  "C" {
     int mp3pro_stream_flush_plan(lame_internal_flags *gfc, int frames_left);
     int mp3pro_stream_finish(lame_internal_flags *gfc);
     int64_t mp3pro_stream_original_samples(lame_internal_flags const *gfc);
+    const uint8_t *mp3pro_stream_lc_info_packet(const lame_internal_flags *gfc, size_t *size);
 #endif
     void    free_id3tag(lame_internal_flags * const gfc);
     extern int BitrateIndex(int, int, int);
