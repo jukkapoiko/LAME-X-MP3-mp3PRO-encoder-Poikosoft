@@ -71,6 +71,9 @@ char   *strchr(), *strrchr();
 #endif
 #ifdef HAVE_MPG123
 #include <mpg123.h>
+#ifndef HAVE_MPG123_MP3PRO
+#define HAVE_MPG123_MP3PRO 1
+#endif
 /* for mpstr_tag */
 #include "mpglib/mpglib.h"
 
@@ -505,6 +508,7 @@ struct audio_reader {
     int     pcmswapbytes;
     int     pcm_is_unsigned_8bit;
     int     pcm_is_ieee_float;
+    int     mp3pro_input;    /* native Float32, gapless handled by libmpg123 */
     int     input_ends_inside_a_frame;
     int     input_shorter_than_its_tag;
     unsigned long num_samples_read;
@@ -719,6 +723,10 @@ static void
 setSkipStartAndEnd(audio_reader * reader, lame_t gfp, int enc_delay, int enc_padding)
 {
     int     skip_start = 0, skip_end = 0;
+
+    /* Native mp3PRO gapless positions are already in full-rate samples. */
+    if (reader->mp3pro_input)
+        return;
 
     if (frontend_config.decoder.mp3_delay_set)
         skip_start = frontend_config.decoder.mp3_delay;
@@ -1425,6 +1433,43 @@ read_samples_mp3(LAME_UNUSED audio_reader * reader, LAME_UNUSED frame_dest const
     int const shift = 8 * (int) sizeof(int) - 16;
     int     i;
     static const char type_name[] = "MP3 file";
+
+#if HAVE_MPG123_MP3PRO
+    if (reader->mp3pro_input) {
+        float pcm[2 * FRAME_BUFFER_SAMPLES];
+        if (stereo < 1 || stereo > 2)
+            return -1;
+        out = mpg123_read(reader->hip->mh, pcm,
+            FRAME_BUFFER_SAMPLES * (size_t)stereo * sizeof(float), &outbytes);
+        if (out != MPG123_OK && out != MPG123_DONE) {
+            if (out == MPG123_NEW_FORMAT)
+                reader_error("Error: format changed in mp3PRO file - not supported\n");
+            return -1;
+        }
+        if (outbytes > FRAME_BUFFER_SAMPLES * (size_t)stereo * sizeof(float)
+            || outbytes % ((size_t)stereo * sizeof(float)) != 0)
+            return -1;
+        out = (int)(outbytes / ((size_t)stereo * sizeof(float)));
+        for (i = 0; i < out; ++i) {
+            float const l = pcm[stereo * i];
+            float const r = stereo == 2 ? pcm[stereo * i + 1] : 0.0f;
+            if (!float_is_finite(l) || !float_is_finite(r))
+                return -1;
+            if (dest->f[0] != NULL) {
+                dest->f[0][i] = l;
+                dest->f[1][i] = r;
+            } else if (dest->s[0] != NULL) {
+                dest->s[0][i] = float_sample_to_16bit(l);
+                dest->s[1][i] = float_sample_to_16bit(r);
+            } else {
+                return -1;
+            }
+        }
+        if (reader->hip->pinfo)
+            hip_finish_pinfo(reader->hip);
+        return out;
+    }
+#endif
 
     /* Need to deinterleave so rather use mpg123_decode_frame() to decode the
        current frame and deinterleave from the internal buffer. */
@@ -2613,6 +2658,38 @@ static void lame123_cleanup_file(LAME_UNUSED void* handle)
 }
 #endif
 
+/* Open a new decoder before touching any MPEG frame data. */
+static int
+lame123_open_decoder(audio_reader * reader, FILE *fd, int enhanced)
+{
+    if (reader->hip)
+        hip_decode_exit(reader->hip);
+    reader->hip = enhanced ? hip_decode_init_gapless() : hip_decode_init();
+    if (!reader->hip || !reader->hip->mh)
+        return -1;
+    CHECK123(mpg123_param(reader->hip->mh, MPG123_ADD_FLAGS, MPG123_STORE_RAW_ID3, 0.));
+    CHECK123(mpg123_param(reader->hip->mh, MPG123_ADD_FLAGS, MPG123_QUIET, 0.));
+#if HAVE_MPG123_MP3PRO
+    if (enhanced) {
+        CHECK123(mpg123_mp3pro_enable(reader->hip->mh, 1));
+        CHECK123(mpg123_param(reader->hip->mh, MPG123_ADD_FLAGS, MPG123_FORCE_FLOAT, 0.));
+        CHECK123(mpg123_param(reader->hip->mh, MPG123_REMOVE_FLAGS,
+            MPG123_AUTO_RESAMPLE | MPG123_FUZZY, 0.));
+    }
+#endif
+    CHECK123(mpg123_format_none(reader->hip->mh));
+    CHECK123(mpg123_format2(reader->hip->mh, 0, MPG123_MONO | MPG123_STEREO,
+        enhanced ? MPG123_ENC_FLOAT_32 : MPG123_ENC_SIGNED_16));
+#ifdef _WIN32
+    CHECK123(mpg123_replace_reader_handle(reader->hip->mh, lame123_read_from_file,
+        lame123_seek_in_file, lame123_cleanup_file));
+    CHECK123(mpg123_open_handle(reader->hip->mh, fd));
+#else
+    CHECK123(mpg123_open_fd(reader->hip->mh, fileno(fd)));
+#endif
+    return 0;
+}
+
 int lame123_decode_initfile(audio_reader * reader, FILE *fd, mp3data_struct *mp3data, int *enc_delay,
                             int *enc_padding)
 {
@@ -2623,36 +2700,51 @@ int lame123_decode_initfile(audio_reader * reader, FILE *fd, mp3data_struct *mp3
     long rate, val;
     int channels;
 
-    mpg123_init();
-    memset(mp3data, 0, sizeof(mp3data_struct));
-    if (reader->hip) {
-        hip_decode_exit(reader->hip);
-    }
-    reader->hip = hip_decode_init();
-    if(!reader->hip || !reader->hip->mh)
+    if (mpg123_init() != MPG123_OK)
         return -1;
-    /* TODO: enforce float format ... optionally be careful for builds
-       that only know 16 bit output. */
-    mpg123_param(reader->hip->mh, MPG123_ADD_FLAGS, MPG123_STORE_RAW_ID3, 0.);
-    mpg123_param(reader->hip->mh, MPG123_ADD_FLAGS, MPG123_QUIET, 0.);
-    mpg123_format_none(reader->hip->mh);
-    /* TODO: switch to MPG123_ENC_FLOAT_32, always! */
-    CHECK123(mpg123_format2(reader->hip->mh,
-        0, MPG123_MONO|MPG123_STEREO, MPG123_ENC_SIGNED_16));
-    /* TODO: verboseness / silence set up */
+    memset(mp3data, 0, sizeof(mp3data_struct));
+    reader->mp3pro_input = 0;
+#if HAVE_MPG123_MP3PRO
+    /* Native mp3PRO requires a seekable input. Probe local files, but keep
+       the legacy signed-16 path and delay handling for ordinary MPEG input. */
+    if (fd != stdin && mpg123_mp3pro_supported()) {
+        fpos_t pos;
 #ifdef _WIN32
-    /* On Win32 compiles it can happen that lame.exe and libmp3lamex.dll use
-       different C++ runtimes, which maintail different FILE* lists, and
-       fileno() would produce invalid file numbers for those msvcrt instances.
-       So use mpg123_replace_reader_handle() / mpg123_open_handle() here
-       instead of mpg123_open_fd(). */
-    CHECK123(mpg123_replace_reader_handle(reader->hip->mh, lame123_read_from_file, lame123_seek_in_file, lame123_cleanup_file));
-    CHECK123(mpg123_open_handle(reader->hip->mh, fd));
+        HANDLE const os_handle = (HANDLE)_get_osfhandle(_fileno(fd));
+        if (os_handle != INVALID_HANDLE_VALUE && GetFileType(os_handle) == FILE_TYPE_DISK
+            && fgetpos(fd, &pos) == 0) {
 #else
-    CHECK123(mpg123_open_fd(reader->hip->mh, fileno(fd)));
+        if (fgetpos(fd, &pos) == 0) {
 #endif
-    /* Seek to get past Info frame and ID3v2. */
-    CHECK123(mpg123_seek(reader->hip->mh, SEEK_SET, 0));
+            int enc;
+            if (lame123_open_decoder(reader, fd, 1) < 0)
+                return -1;
+            CHECK123(mpg123_getformat(reader->hip->mh, &rate, &channels, &enc));
+            if (mpg123_mp3pro_active(reader->hip->mh)) {
+                if (enc != MPG123_ENC_FLOAT_32 || channels < 1 || channels > 2)
+                    return -1;
+                if (frontend_config.decoder.mp3_delay_set) {
+                    reader_error("Error: --decode-mp3delay is not supported with native mp3PRO gapless decoding\n");
+                    return -1;
+                }
+                reader->mp3pro_input = 1;
+                reader->pcm_is_ieee_float = 1;
+            } else {
+                hip_decode_exit(reader->hip);
+                reader->hip = NULL;
+                clearerr(fd);
+                if (fsetpos(fd, &pos) != 0)
+                    return -1;
+            }
+        }
+    }
+#endif
+    if (!reader->mp3pro_input) {
+        if (lame123_open_decoder(reader, fd, 0) < 0)
+            return -1;
+        /* Seek to get past Info frame and ID3v2 (legacy MPEG path). */
+        CHECK123(mpg123_seek(reader->hip->mh, 0, SEEK_SET));
+    }
     /* TODO: Figure out if MPG123_GAPLESS is desired or not. */
     /* Guessing seems to be OK, so we do not have to insist on knowing
        if libmpg123 got that info from Info tag or not. */
@@ -2674,10 +2766,14 @@ int lame123_decode_initfile(audio_reader * reader, FILE *fd, mp3data_struct *mp3
         return -1;
     /* Encoder delay and padding are not needed when libmpg123 handles gapless
        decoding itself. So let's see if we get away with that. */
-    mpg123_getstate(reader->hip->mh, MPG123_ENC_DELAY, &val, NULL);
-    *enc_delay = (int)val;
-    mpg123_getstate(reader->hip->mh, MPG123_ENC_PADDING, &val, NULL);
-    *enc_padding = (int)val;
+    *enc_delay = -1;
+    *enc_padding = -1;
+    if (!reader->mp3pro_input) {
+        if (mpg123_getstate(reader->hip->mh, MPG123_ENC_DELAY, &val, NULL) == MPG123_OK)
+            *enc_delay = (int)val;
+        if (mpg123_getstate(reader->hip->mh, MPG123_ENC_PADDING, &val, NULL) == MPG123_OK)
+            *enc_padding = (int)val;
+    }
     if(reader->in_id3v2_tag)
         free(reader->in_id3v2_tag);
     reader->in_id3v2_size = 0;
