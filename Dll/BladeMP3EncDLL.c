@@ -1006,7 +1006,10 @@ __declspec(dllexport) VOID		beVersion(PBE_VERSION pbeVersion)
 
     memset( pbeVersion->zHomepage, 0x00, BE_MAX_HOMEPAGE );
 
-    snprintf( pbeVersion->zHomepage, sizeof pbeVersion->zHomepage, "%s", "https://lame.sourceforge.io/" );
+    //snprintf( pbeVersion->zHomepage, sizeof pbeVersion->zHomepage, "%s", "https://lame.sourceforge.io/" );
+    snprintf( pbeVersion->zHomepage, sizeof pbeVersion->zHomepage, "%s", "https://github.com/jukkapoiko/LAME-X-MP3-mp3PRO-encoder-Poikosoft" );
+    	
+    	
 }
 
 __declspec(dllexport) BE_ERR	beEncodeChunk(HBE_STREAM hbeStream, DWORD nSamples, 
