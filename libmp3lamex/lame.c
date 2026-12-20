@@ -1459,11 +1459,11 @@ lame_print_config(const lame_global_flags * gfp)
 
     if (cfg->highpass2 > 0.)
         MSGF(gfc,
-             "Using polyphase highpass filter, transition band: %5.0 Hz - %5.0 Hz\n",
+             "Using polyphase highpass filter, transition band: %5.0f Hz - %5.0f Hz\n",
              0.5 * cfg->highpass1 * out_samplerate, 0.5 * cfg->highpass2 * out_samplerate);
     if (0. < cfg->lowpass1 || 0. < cfg->lowpass2) {
         MSGF(gfc,
-             "Using polyphase lowpass filter, transition band: %5.0 Hz - %5.0 Hz\n",
+             "Using polyphase lowpass filter, transition band: %5.0f Hz - %5.0f Hz\n",
              0.5 * cfg->lowpass1 * out_samplerate, 0.5 * cfg->lowpass2 * out_samplerate);
     }
     else {
