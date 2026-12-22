@@ -99,7 +99,6 @@ struct lame_global_struct {
 
     int     mp3pro_enabled;  /* opt-in, before initialization */
     int     mp3pro_lc_stereo;
-    /* Added by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
     int     mp3pro_lc_stereo_explicit; /* 0 = automatic, 1 = caller selected on/off */
     int     disable_reservoir; /* use bit reservoir?                     */
 

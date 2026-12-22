@@ -212,7 +212,6 @@ is_lame_internal_flags_null(lame_t gfp)
     return (gfp && gfp->internal_flags) ? 0 : 1;
 }
 
-// moved this function up so it can be used in copyV1ToV2 (for ID3v2.4 support)
 static char const*
 id3v2_get_language(lame_t gfp)
 {
@@ -226,7 +225,7 @@ id3v2_add_ucs2_lng(lame_t gfp, uint32_t frame_id, unsigned short const *desc, un
 static int
 id3v2_add_latin1_lng(lame_t gfp, uint32_t frame_id, char const *desc, char const *text);
 
-// forward-declare the id3v2_add_utf8_lng function to be used in copyV1ToV2
+/* Forward declaration for copyV1ToV2. */
 static int
 id3v2_add_utf8_lng(lame_t gfp, uint32_t frame_id, char const *desc, char const *text);
 

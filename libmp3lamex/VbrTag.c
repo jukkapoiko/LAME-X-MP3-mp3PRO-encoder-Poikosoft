@@ -192,8 +192,7 @@ Xing_seek_table(VBR_seek_info_t const* v, unsigned char *t)
 void
 AddVbrFrame(lame_internal_flags * gfc)
 {
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
-     * mp3PRO writes VBRI using its own frame ledger, never a Xing TOC. */
+    /* mp3PRO writes VBRI using its own frame ledger, never a Xing TOC. */
 #if LAME_ENABLE_MP3PRO
     if(gfc->mp3pro_stream) {
         ++gfc->VBR_seek_table.nVbrNumFrames;
@@ -764,7 +763,6 @@ pro_vbri_finalize(lame_global_flags const *gfp, unsigned char *buffer)
         if (end > frames)
             end = frames;
         bytes = cfg->vbr == vbr_off ? frame_size + pro_cbr_bytes(gfc, end - 1) : mp3pro_stream_seek_end(gfc, (unsigned)interval, (unsigned)i - 1);
-        /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
         if (bytes <= previous || bytes > total || (width == 2 && bytes - previous > UINT16_MAX))
             return 0;
         if (width == 2)
@@ -943,7 +941,6 @@ lame_get_lametag_frame(lame_global_flags const *gfp, unsigned char *buffer, size
     nStreamIndex += 4;
 
     /* Put Total Number of frames */
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
     /* Internal frame count is 64-bit; the Xing count is 32-bit on disk. */
     put_be32(&buffer[nStreamIndex], gfc->VBR_seek_table.nVbrNumFrames < UINT32_MAX ?
         (uint32_t)gfc->VBR_seek_table.nVbrNumFrames : UINT32_MAX);

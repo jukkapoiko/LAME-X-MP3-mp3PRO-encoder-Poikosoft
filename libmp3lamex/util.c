@@ -643,8 +643,7 @@ fill_buffer_resample(lame_internal_flags * gfc,
 #endif
     BLACKSIZE = filter_l + 1; /* size of data needed for FIR */
 
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
-     * Half-rate SBR has its own immutable FIR, not a Blackman table. */
+    /* Half-rate SBR has its own immutable FIR, not a Blackman table. */
     int precompute_end = 2 * bpc;
 #if LAME_ENABLE_MP3PRO
     if(pro)
@@ -703,8 +702,8 @@ fill_buffer_resample(lame_internal_flags * gfc,
     /* time of k'th element in outbuf   =  j/ofreq */
 #if LAME_ENABLE_MP3PRO
     if(pro) {
-        /* Two independent output samples, each retaining the original
-         * ordered Double accumulation, without generic phase-table work. */
+        /* Independent output samples retain the original ordered double
+         * accumulation, without generic phase-table work. */
         for(k = 0; k < desired_len; ++k) {
             double sum = 0;
             int first, old_count;
@@ -716,7 +715,29 @@ fill_buffer_resample(lame_internal_flags * gfc,
             first = j - 64;
             old_count = first < 0 ? -first : 0;
             assert(first + BLACKSIZE >= 0 && first + 128 < len);
-            if(first >= 0 && k + 1 < desired_len && j + 66 < len) {
+            if (first >= 0 && gfc->simd.pro_halfband8 && k + 7 < desired_len && j + 79 < len) {
+                /* Eight independent outputs; one extra readable input sample
+                 * permits packed loads on the last tap. */
+                gfc->simd.pro_halfband8(inbuf + first, mp3pro_halfband_fir, outbuf + k);
+                k += 7;
+                j += 14;
+            } else if(first >= 0 && k + 3 < desired_len && j + 70 < len) {
+                double sum1 = 0, sum2 = 0, sum3 = 0;
+
+                for(i = 0; i < 129; ++i) {
+                    double const coeff = mp3pro_halfband_fir[i];
+
+                    sum  += (double)inbuf[first + i] * coeff;
+                    sum1 += (double)inbuf[first + i + 2] * coeff;
+                    sum2 += (double)inbuf[first + i + 4] * coeff;
+                    sum3 += (double)inbuf[first + i + 6] * coeff;
+                }
+                outbuf[k++] = (sample_t)sum;
+                outbuf[k++] = (sample_t)sum1;
+                outbuf[k++] = (sample_t)sum2;
+                outbuf[k] = (sample_t)sum3;
+                j += 6;
+            } else if(first >= 0 && k + 1 < desired_len && j + 66 < len) {
                 double sum1 = 0;
 
                 for(i = 0; i < 129; ++i) {

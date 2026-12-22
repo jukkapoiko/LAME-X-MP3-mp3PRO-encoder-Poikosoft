@@ -210,7 +210,6 @@ hip_new(LAME_UNUSED int gapless)
     if(!hip)
         return hip;
 #ifdef HAVE_MPG123
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
     if(mpg123_init() != MPG123_OK) {
         free(hip);
         return NULL;

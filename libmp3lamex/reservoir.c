@@ -133,11 +133,8 @@ ResvFrameBegin(lame_internal_flags * gfc, int *mean_bits)
  *      l3_side->resvDrain_pre:
  *         ancillary data to be added to previous frame:
  *         (only usefull in VBR modes if it is possible to have
- *         maxmp3buf < fullFrameBits)).  Currently disabled,
- *         see #define NEW_DRAIN
- *         2010-02-13: RH now enabled, it seems to be needed for CBR too,
- *                     as there exists one example, where the FhG decoder
- *                     can't decode a -b320 CBR file anymore.
+ *         maxmp3buf < fullFrameBits). Also required for decoder
+ *         compatibility in CBR mode.
  *
  *      l3_side->resvDrain_post:
  *         ancillary data to be added to this frame:
@@ -214,7 +211,6 @@ ResvMaxBits(lame_internal_flags * gfc, int mean_bits, int *targ_bits, int *extra
         /* build up reservoir.  this builds the reservoir a little slower
          * than FhG.  It could simple be mean_bits/15, but this was rigged
          * to always produce 100 (the old value) at 128kbs */
-        /*    *targ_bits -= (int) (mean_bits/15.2); */
         if (!cfg->disable_reservoir && !(gfc->sv_qnt.substep_shaping & SUBSTEP_TRUNCATE))
             targBits -= .1 * mean_bits;
     }
@@ -282,20 +278,8 @@ ResvFrameEnd(lame_internal_flags * gfc, int mean_bits)
     }
 
 
-    /* NOTE: enabling the NEW_DRAIN code fixes some problems with FhG decoder
-             shipped with MS Windows operating systems. Using this, it is even
-             possible to use Gabriel's lax buffer consideration again, which
-             assumes, any decoder should have a buffer large enough
-             for a 320 kbps frame at 32 kHz sample rate.
-
-       old drain code:
-             lame -b320 BlackBird.wav ---> does not play with GraphEdit.exe using FhG decoder V1.5 Build 50
-
-       new drain code:
-             lame -b320 BlackBird.wav ---> plays fine with GraphEdit.exe using FhG decoder V1.5 Build 50
-
-             Robert Hegemann, 2010-02-13.
-     */
+    /* Draining into the previous frame also preserves compatibility
+     * with older Fraunhofer decoders. */
     /* drain as many bits as possible into previous frame ancillary data
      * In particular, in VBR mode ResvMax may have changed, and we have
      * to make sure main_data_begin does not create a reservoir bigger

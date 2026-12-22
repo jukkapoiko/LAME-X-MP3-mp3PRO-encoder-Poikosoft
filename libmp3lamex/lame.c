@@ -207,17 +207,14 @@ lame_init_params_ppflt(lame_internal_flags * gfc)
 }
 
 
-static void
-optimum_bandwidth(double *const lowerlimit, double *const upperlimit, const int bitrate)
-{
-/*
- *  Input:
- *      bitrate     total bitrate in kbps
- *
- *   Output:
- *      lowerlimit: best lowpass frequency limit for input filter in Hz
- *      upperlimit: best highpass frequency limit for input filter in Hz
+/** \internal
+ * \brief Select the default low-pass frequency for a CBR or ABR bitrate.
+ * \param bitrate total bitrate in kbps.
+ * \return Low-pass frequency in Hz.
  */
+static double
+optimum_lowpass(int bitrate)
+{
     int     table_index;
 
     /* the lowpass in Hz, one row for each entry of full_bitrate_table */
@@ -244,41 +241,7 @@ optimum_bandwidth(double *const lowerlimit, double *const upperlimit, const int 
 
     table_index = nearestBitrateFullIndex(bitrate);
 
-    *lowerlimit = lowpass_by_bitrate[table_index];
-
-
-/*
- *  Now we try to choose a good high pass filtering frequency.
- *  This value is currently not used.
- *    For fu < 16 kHz:  sqrt(fu*fl) = 560 Hz
- *    For fu = 18 kHz:  no high pass filtering
- *  This gives:
- *
- *   2 kHz => 160 Hz
- *   3 kHz => 107 Hz
- *   4 kHz =>  80 Hz
- *   8 kHz =>  40 Hz
- *  16 kHz =>  20 Hz
- *  17 kHz =>  10 Hz
- *  18 kHz =>   0 Hz
- *
- *  These are ad hoc values and these can be optimized if a high pass is available.
- */
-/*    if (f_low <= 16000)
-        f_high = 16000. * 20. / f_low;
-    else if (f_low <= 18000)
-        f_high = 180. - 0.01 * f_low;
-    else
-        f_high = 0.;*/
-
-    /*
-     *  When we sometimes have a good highpass filter, we can add the highpass
-     *  frequency to the lowpass frequency
-     */
-
-    /*if (upperlimit != NULL)
-     *upperlimit = f_high;*/
-    (void) upperlimit;
+    return lowpass_by_bitrate[table_index];
 }
 
 
@@ -522,7 +485,6 @@ lame_enable_mp3pro_lc_stereo(lame_global_flags *gfp, int enable)
     if (enable)
         return -1;
 #endif
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
     gfp->mp3pro_lc_stereo = enable;
     gfp->mp3pro_lc_stereo_explicit = 1;
     return 0;
@@ -765,11 +727,10 @@ init_params(lame_global_flags * gfp)
             gfp->VBR_mean_bitrate_kbps = Min(gfp->VBR_mean_bitrate_kbps, 320);
         }
     }
-    /* WORK IN PROGRESS */
     /* mapping VBR scale to internal VBR quality settings */
     if (gfp->samplerate_out == 0 && (cfg->vbr == vbr_mtrh)) {
         double const qval = regular_vbr ? (float)(gfp->VBR_q + gfp->VBR_q_frac) : gfp->VBR_q + gfp->VBR_q_frac;
-        /* V62a: public VBR quality arrives through the float API. Keep the
+        /* Public VBR quality arrives through the float API. Keep the
          * original binary32 boundary values for sample-rate selection (not
          * DSP precision). Decimal 9.4 and 9.9 otherwise fall just below
          * the corresponding double boundaries after API conversion. */
@@ -816,15 +777,14 @@ init_params(lame_global_flags * gfp)
     /****************************************************************/
     if (gfp->lowpassfreq == 0) {
         double  lowpass = 16000;
-        double  highpass;
 
         switch (cfg->vbr) {
         case vbr_off:{
-                optimum_bandwidth(&lowpass, &highpass, gfp->brate);
+                lowpass = optimum_lowpass(gfp->brate);
                 break;
             }
         case vbr_abr:{
-                optimum_bandwidth(&lowpass, &highpass, gfp->VBR_mean_bitrate_kbps);
+                lowpass = optimum_lowpass(gfp->VBR_mean_bitrate_kbps);
                 break;
             }
         case vbr_mtrh:{
@@ -1336,7 +1296,6 @@ init_params(lame_global_flags * gfp)
     cfg->findReplayGain = gfp->findReplayGain;
     cfg->decode_on_the_fly = gfp->decode_on_the_fly;
 
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
     cfg->findPeakSample = cfg->decode_on_the_fly;
 
     if (cfg->findReplayGain) {
@@ -1349,7 +1308,6 @@ init_params(lame_global_flags * gfp)
             hip_decode_exit(gfc->hip);
         }
         gfc->hip = hip_decode_init();
-        /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
         if(!gfc->hip) {
             /* Optional measurement must not prevent audio encoding. */
             cfg->findReplayGain = 0;
@@ -1821,7 +1779,6 @@ mp3pro_read_pcm(const void *pcm, size_t index, enum PCMSampleType type)
     return 0;
 }
 
-/* Added by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
 typedef struct {
     double m00, m01, m10, m11;
     int lc;

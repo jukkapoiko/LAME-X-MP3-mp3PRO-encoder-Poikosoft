@@ -9,16 +9,11 @@
 /**
  * \file
  * \internal
- * \brief The rotation table and the first butterflies of each pass of the fast
- *        Hartley transform, for fht() in fft.c and fht_SSE2() in
- *        vector/xmm_quantize_sub.c.
- *
- * Only the inner loop with the rotations has an SSE2 form. The rest of each
- * pass is the same in both, and is here.
+ * \brief Initial butterflies shared by scalar and SIMD Hartley transforms.
  */
- 
+
  /*
- LAME-X | LAME extended MP3 encoder 
+ LAME-X | LAME extended MP3 encoder
  Modified by Jukka Poikolainen / Poikosoft / https://www.poikosoft.com
  Modifications Copyright(c) Jukka Poikolainen & Poikosoft
 */
@@ -28,21 +23,6 @@
 
 #include "machine.h"
 #include "util.h"
-
-/** \internal \brief The number of passes after the first: 1024 = 4^5. */
-#define TRI_SIZE (5-1)
-
-/**
- * \internal
- * \brief The cosine and the sine of the rotation step of each pass after the
- *        first.
- */
-static const LAME_FLOAT costab[TRI_SIZE * 2] = {
-    9.238795325112867e-01, 3.826834323650898e-01,
-    9.951847266721969e-01, 9.801714032956060e-02,
-    9.996988186962042e-01, 2.454122852291229e-02,
-    9.999811752826011e-01, 6.135884649154475e-03
-};
 
 /**
  * \internal

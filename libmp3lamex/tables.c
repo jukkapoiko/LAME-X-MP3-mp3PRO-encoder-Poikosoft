@@ -625,9 +625,7 @@ lame_get_samplerate(int mpeg_version, int table_index)
 /* This is the scfsi_band table from 2.4.2.7 of the IS */
 const int scfsi_band[5] = { 0, 6, 11, 16, 21 };
 
-/* end of tables.c */
-
-/* V62e: immutable packed code lengths for three-way table searches.
+/* Immutable packed code lengths for three-way table searches.
  * Low/middle/high 16 bits correspond to the existing table order.
  * A region has at most 288 pairs; even 32 bits/pair cannot carry. */
 const uint64_t lame_huff3_7[36] = {

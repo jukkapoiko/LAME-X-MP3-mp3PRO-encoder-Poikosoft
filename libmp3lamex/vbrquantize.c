@@ -127,48 +127,68 @@ find_lowest_scalefac(const LAME_FLOAT xr34, const quantizer_tables_t *tables)
  */
 
 static  LAME_FLOAT
-calc_sfb_noise_x34(const LAME_FLOAT * xr, const LAME_FLOAT * xr34, unsigned int bw, uint8_t sf,
-                   LAME_UNUSED vector_impl_t impl, const quantizer_tables_t *tables)
+calc_sfb_noise_limited(const LAME_FLOAT * xr, const LAME_FLOAT * xr34, unsigned int bw, uint8_t sf,
+                   LAME_UNUSED vector_impl_t impl, const quantizer_tables_t *tables, LAME_FLOAT limit)
 {
     const LAME_FLOAT sfpow = tables->pow20[sf + Q_MAX2]; /*pow(2.0,sf/4.0); */
     const LAME_FLOAT sfpow34 = tables->ipow20[sf]; /*pow(sfpow,-3.0/4.0); */
 
-    return q64_noise_table(xr, xr34, bw, sfpow, sfpow34, impl, tables);
+    return q64_noise_table(xr, xr34, bw, sfpow, sfpow34, impl, tables, limit);
+}
+
+static inline LAME_FLOAT
+calc_sfb_noise_x34(const LAME_FLOAT *xr, const LAME_FLOAT *xr34, unsigned int bw, uint8_t sf,
+                   vector_impl_t impl, const quantizer_tables_t *tables)
+{
+    return calc_sfb_noise_limited(xr, xr34, bw, sf, impl, tables, LAME_FLOAT_MAX);
 }
 
 
 
-/* Only clear 32 bytes per band, not 256 padded cache records. Values are
- * read only after their corresponding validity bit was set. */
+
+/* Only the allowed/not-allowed comparison is used during search.
+ * A noise sum may stop as soon as its nonnegative terms exceed the fixed
+ * band limit; the cached partial sum then has the same comparison result.
+ * Full noise evaluation remains available for candidate refinement. */
 typedef struct {
-    uint64_t valid[4];
-    LAME_FLOAT value[256];
+    uint64_t valid[4], rejected[4];
     int vs_active;
-    LAME_FLOAT vs_max, vs_zero;
-    int vs_zero_valid;
+    LAME_FLOAT vs_max;
+    int vs_zero_bad, vs_zero_valid;
 } calc_noise_cache_t;
 
-static inline LAME_FLOAT
-cached_sf_noise(const LAME_FLOAT *xr, const LAME_FLOAT *xr34, unsigned int bw,
-                uint8_t sf, calc_noise_cache_t *cache, vector_impl_t impl,
-                const quantizer_tables_t *tables)
+/** Test the quantizer against the band's fixed limit and cache the result,
+ * rather than storing a full noise value for each previously tested step. */
+static inline int
+cached_sf_rejected(const LAME_FLOAT *xr, const LAME_FLOAT *xr34, unsigned int bw,
+                   uint8_t sf, calc_noise_cache_t *cache, vector_impl_t impl,
+                   const quantizer_tables_t *tables, LAME_FLOAT allowed)
 {
     uint64_t const bit = (uint64_t)1 << (sf & 63);
-    uint64_t *const word = &cache->valid[sf >> 6];
-    if (!(*word & bit)) {
-        if(cache->vs_active && cache->vs_max * tables->ipow20[sf] < tables->q64_boundary[0]) {
-            if(!cache->vs_zero_valid) {
-                cache->vs_zero = calc_sfb_noise_x34(xr,xr34,bw,sf,impl,tables);
+    unsigned int const word = sf >> 6;
+    if (!(cache->valid[word] & bit)) {
+        int bad;
+        if (cache->vs_active && cache->vs_max * tables->ipow20[sf] < tables->q64_boundary[0]) {
+            if (!cache->vs_zero_valid) {
+                LAME_FLOAT sum = 0;
+                for (unsigned int i = 0; i < bw; ++i) {
+                    LAME_FLOAT const x = xr[i];
+                    sum += x * x;
+                    if (sum > allowed)
+                        break;
+                }
+                cache->vs_zero_bad = sum > allowed;
                 cache->vs_zero_valid = 1;
             }
-            cache->value[sf] = cache->vs_zero;
-            *word |= bit;
-            return cache->vs_zero;
+            bad = cache->vs_zero_bad;
         }
-        cache->value[sf] = calc_sfb_noise_x34(xr, xr34, bw, sf, impl, tables);
-        *word |= bit;
+        else
+            bad = calc_sfb_noise_limited(xr, xr34, bw, sf, impl, tables, allowed) > allowed;
+        if (bad)
+            cache->rejected[word] |= bit;
+        cache->valid[word] |= bit;
     }
-    return cache->value[sf];
+    return (cache->rejected[word] & bit) != 0;
 }
 
 
@@ -181,9 +201,9 @@ tri_calc_sfb_noise_x34(const LAME_FLOAT *xr, const LAME_FLOAT *xr34, LAME_FLOAT 
                        unsigned int bw, uint8_t sf, calc_noise_cache_t *cache,
                        vector_impl_t impl, const quantizer_tables_t *tables)
 {
-    if (l3_xmin < cached_sf_noise(xr, xr34, bw, sf, cache, impl, tables)) return 1;
-    if (sf < 255 && l3_xmin < cached_sf_noise(xr, xr34, bw, sf + 1, cache, impl, tables)) return 1;
-    if (sf > 0 && l3_xmin < cached_sf_noise(xr, xr34, bw, sf - 1, cache, impl, tables)) return 1;
+    if (cached_sf_rejected(xr, xr34, bw, sf, cache, impl, tables, l3_xmin)) return 1;
+    if (sf < 255 && cached_sf_rejected(xr, xr34, bw, sf + 1, cache, impl, tables, l3_xmin)) return 1;
+    if (sf > 0 && cached_sf_rejected(xr, xr34, bw, sf - 1, cache, impl, tables, l3_xmin)) return 1;
     return 0;
 }
 
@@ -205,7 +225,8 @@ find_scalefac_x34(const LAME_FLOAT * xr, const LAME_FLOAT * xr34, LAME_FLOAT l3_
                   )
 {
     memset(did_it->valid, 0, sizeof(did_it->valid));
-    did_it->vs_zero_valid=0;
+    memset(did_it->rejected, 0, sizeof(did_it->rejected));
+    did_it->vs_zero_valid = 0;
     uint8_t sf = 128, sf_ok = 255, delsf = 128, seen_good_one = 0, i;
     for (i = 0; i < 8; ++i) {
         delsf >>= 1;
@@ -247,12 +268,12 @@ find_scalefac_x34(const LAME_FLOAT * xr, const LAME_FLOAT * xr34, LAME_FLOAT l3_
  *
  ***********************************************************************/
 
-/* Refine the VBR search locally using exact reconstruction noise, not a
- * nominal bitrate. Only regular mono/stereo long blocks use this trial.
+/* Refine the VBR scalefactor using exact reconstruction noise in eligible
+ * long blocks rather than targeting a nominal bitrate.
  * Do not change the psychoacoustic threshold, quantizer range or bit budget.
  * The existing frame allocation and out-of-bits path remain authoritative. */
 static uint8_t
-mp3pro_vbr_refine(const algo_t *that, const LAME_FLOAT *xr, const LAME_FLOAT *xr34,
+refine_vbr_scalefactor(const algo_t *that, const LAME_FLOAT *xr, const LAME_FLOAT *xr34,
                  unsigned int n, LAME_FLOAT allowed, uint8_t sf, uint8_t sf_min,
                  vector_impl_t impl
                  )
@@ -265,12 +286,12 @@ mp3pro_vbr_refine(const algo_t *that, const LAME_FLOAT *xr, const LAME_FLOAT *xr
     const double trigger = 0.10, reduction = 0.85;
 
 
-    if(!(0
+    if (!(
 #if LAME_ENABLE_MP3PRO
-         || that->gfc->mp3pro_stream
+          that->gfc->mp3pro_stream ||
 #endif
-         || (that->gfc->cfg.version == 1 && !LAME_VR_NATIVE_VBR(that->gfc))
-        ) || that->gfc->cfg.vbr != vbr_mtrh ||
+          (that->gfc->cfg.version == 1 && !LAME_VR_NATIVE_VBR(that->gfc))) ||
+        that->gfc->cfg.vbr != vbr_mtrh ||
        that->gfc->cfg.channels_in != that->gfc->cfg.channels_out ||
        that->cod_info->granule.block_type != NORM_TYPE || n < 3 ||
        sf <= (int)sf_min + 1 || sf == 255 || !(allowed > 0.0))
@@ -285,9 +306,7 @@ mp3pro_vbr_refine(const algo_t *that, const LAME_FLOAT *xr, const LAME_FLOAT *xr
     concentration = (peak / energy - 1.0 / n) / (1.0 - 1.0 / n);
     if(!(concentration >= 0.15)) return sf;
 
-/* For refinement every accepted candidate must also satisfy the same
- * allowed threshold. A cached partial sum above allowed is therefore
- * sufficient for rejection; accepted values are always complete. */
+    /* Reject candidates above the original allowed threshold. */
     noise = calc_sfb_noise_x34(xr, xr34, n, sf, impl, tables);
     if(!(noise > trigger * allowed) || !(noise <= allowed)) return sf;
     best = noise;
@@ -319,8 +338,7 @@ block_sf(algo_t * that, const LAME_FLOAT l3_xmin[SFBMAX], int vbrsf[SFBMAX], int
     unsigned int j = 0, i = 0;
     int const psymax = that->cod_info->granule.psymax;
 
-	calc_noise_cache_t cache;
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
+    calc_noise_cache_t cache;
     cache.vs_active = that->gfc->cfg.version == 1 && that->gfc->cfg.vbr == vbr_mtrh
 #if LAME_ENABLE_MP3PRO
         && !that->gfc->mp3pro_stream && !that->gfc->mp3pro_provider && !that->gfc->mp3pro_native_profile
@@ -360,7 +378,7 @@ block_sf(algo_t * that, const LAME_FLOAT l3_xmin[SFBMAX], int vbrsf[SFBMAX], int
                 m2 = find_scalefac_x34(&xr[j], &xr34_orig[j], l3_xmin[sfb], l, m1, impl, &that->gfc->qtables
                                       , &cache
                                       );
-                m2 = mp3pro_vbr_refine(that, &xr[j], &xr34_orig[j], l,
+                m2 = refine_vbr_scalefactor(that, &xr[j], &xr34_orig[j], l,
                                       l3_xmin[sfb], m2, m1, impl
                                       );
                 if (maxsf < m2) {
@@ -845,10 +863,10 @@ long_block_constrain(const algo_t * that, const int vbrsf[SFBMAX], const int vbr
 
 /* Test the two neighbouring gain lattices once, before the normal frame
  * allocator. Keep the existing scalefac_scale/preflag, range and overflow
- * bounds. Never relax a requested step beyond the baseline representation.
+ * bounds. Never relax a requested step beyond its initial representation.
  * The width-weighted excess refinement is a heuristic, not a bit count. */
 static void
-core_vbr_grid_v50(const algo_t *that, const int target[SFBMAX],
+refine_vbr_gain_grid(const algo_t *that, const int target[SFBMAX],
                   const int minimum[SFBMAX], const LAME_FLOAT allowed[SFBMAX])
 {
     gr_info *const gi = that->cod_info;
@@ -924,7 +942,6 @@ core_vbr_grid_v50(const algo_t *that, const int target[SFBMAX],
     }
     gi->quant.global_gain = best_gain;
     memcpy(gi->quant.scalefac, best_sf, sizeof(best_sf));
-    (void)allowed;
     assert(checkScalefactor(gi, minimum));
 }
 
@@ -1178,7 +1195,7 @@ outOfBitsStrategy(algo_t const* that, const int sfwork[SFBMAX], const int vbrsfm
         return;
     }
 
-    /* fall back to old code, likely to be never called */
+    /* Final fallback: search the global gain for the remaining bit budget. */
     searchGlobalStepsizeMax(that, wrk, vbrsfmin, target);
 }
 
@@ -1234,56 +1251,47 @@ rebalance_pair(int m[2], int const use[2], int slack)
 
 
 
-/* Selected VR26 short-block scalefactor search. Historical trials are
- * retained in their original research archives, not in this source. */
+/* Short-block scalefactor refinement. */
 
 typedef struct {
     gr_quant quant;
     gr_huffman huff;
     double error[SFBMAX];
-    double sum, peak;
+    double sum;
     int bits;
     int valid;
 } vq_state;
+
 typedef struct {
-    int off[SFBMAX], n[SFBMAX];
+    int off[SFBMAX];
+    int n[SFBMAX];
 } vq_context;
 
+/* Quantize one active short-block band at its current scalefactor. */
 static void
-vq_quantize_band(const algo_t * that, unsigned int sfb, unsigned int j)
+vq_quantize_band(const algo_t *that, unsigned int sfb, unsigned int j)
 {
     const quantizer_tables_t *tables = &that->gfc->qtables;
-    const LAME_FLOAT *xr34_orig = that->xr34orig;
     gr_info *const cod_info = that->cod_info;
-    int    *l3 = cod_info->quant.l3_enc + j;
-    unsigned int const max_nonzero_coeff = (unsigned int) cod_info->granule.max_nonzero_coeff;
+    unsigned int const max_nonzero_coeff = (unsigned int)cod_info->granule.max_nonzero_coeff;
+    int const step = sfb_quant_step(cod_info, sfb);
+    uint8_t const sfac = (uint8_t)step;
+    LAME_FLOAT const sfpow34 = tables->ipow20[sfac];
+    unsigned int const width = (unsigned int)cod_info->granule.width[sfb];
+    unsigned int const remaining = max_nonzero_coeff - j + 1;
+    unsigned int const n = width <= remaining ? width : remaining;
 
-    xr34_orig += j;
     assert(cod_info->granule.max_nonzero_coeff >= 0);
     assert(cod_info->granule.max_nonzero_coeff < SAMPLES_PER_GRANULE);
+    assert(step >= 0);
+    assert(cod_info->granule.width[sfb] >= 0);
 
-    {
-        int const step = sfb_quant_step(cod_info, sfb);
-        uint8_t const sfac = (uint8_t) step;
-        LAME_FLOAT const sfpow34 = tables->ipow20[sfac];
-        unsigned int const w = (unsigned int) cod_info->granule.width[sfb];
-        unsigned int const m = (unsigned int) (max_nonzero_coeff - j + 1);
-        unsigned int i;
-
-        assert(step >= 0);
-        assert(cod_info->granule.width[sfb] >= 0);
-
-        
-        i = (w <= m) ? w : m;
-        simd_quantize_table(i, sfpow34, xr34_orig, l3, vector_implementation(that->gfc), tables);
-        l3 += i;
-        xr34_orig += i;
-        return;
-    }
+    simd_quantize_table(n, sfpow34, that->xr34orig + j, cod_info->quant.l3_enc + j,
+                        vector_implementation(that->gfc), tables);
 }
 
-
-static int vq_eligible(const algo_t *a)
+static int
+vq_eligible(const algo_t *a)
 {
     const lame_internal_flags *g = a->gfc;
     return g->cfg.version == 1 && g->cfg.vbr == vbr_mtrh &&
@@ -1294,182 +1302,172 @@ static int vq_eligible(const algo_t *a)
 }
 
 /* Short-block band geometry and candidate state are stack-local. */
-
-static int vq_context_init(const algo_t *a, vq_context *c)
+static int
+vq_context_init(const algo_t *a, vq_context *c)
 {
     const gr_info *gi = a->cod_info;
     int b, off = 0;
-    for(b=0;b<SFBMAX;++b) {
+
+    for (b = 0; b < SFBMAX; ++b) {
         c->off[b] = off;
-        c->n[b] = off <= gi->granule.max_nonzero_coeff ? Min(gi->granule.width[b],gi->granule.max_nonzero_coeff-off+1) : 0;
-        if(c->n[b]<0 || off<0 || off>576 || gi->granule.width[b]<0 || gi->granule.width[b]>576-off) return 0;
-        off+=gi->granule.width[b];
+        c->n[b] = off <= gi->granule.max_nonzero_coeff
+            ? Min(gi->granule.width[b], gi->granule.max_nonzero_coeff - off + 1) : 0;
+        if (c->n[b] < 0 || off < 0 || off > 576 || gi->granule.width[b] < 0 ||
+            gi->granule.width[b] > 576 - off)
+            return 0;
+        off += gi->granule.width[b];
     }
     return 1;
 }
 
-static void vq_error(const algo_t *a, vq_state *s)
+static void
+vq_error(const algo_t *a, vq_state *s)
 {
     const gr_info *gi = a->cod_info;
     int b, j, off = 0;
+
     s->sum = 0.;
-    memset(s->error,0,sizeof(s->error));
-    for(b = 0; b < SFBMAX && off <= gi->granule.max_nonzero_coeff; ++b) {
-        double step = POW20(a->gfc,sfb_quant_step(gi,b));
-        int n = Min(gi->granule.width[b],gi->granule.max_nonzero_coeff-off+1);
-        for(j = 0; j < n; ++j) {
-            double e = fabs(gi->granule.xr[off+j]) - step*a->gfc->qtables.pow43[gi->quant.l3_enc[off+j]];
-            s->error[b] += e*e;
+    memset(s->error, 0, sizeof(s->error));
+    for (b = 0; b < SFBMAX && off <= gi->granule.max_nonzero_coeff; ++b) {
+        double step = POW20(a->gfc, sfb_quant_step(gi, b));
+        int n = Min(gi->granule.width[b], gi->granule.max_nonzero_coeff - off + 1);
+        for (j = 0; j < n; ++j) {
+            double e = fabs(gi->granule.xr[off + j])
+                - step * a->gfc->qtables.pow43[gi->quant.l3_enc[off + j]];
+            s->error[b] += e * e;
         }
         s->sum += s->error[b];
         off += gi->granule.width[b];
     }
 }
 
-static void vq_save(const algo_t *a, const vq_context *c, vq_state *s)
+static void
+vq_save(const algo_t *a, vq_state *s)
 {
     s->quant = a->cod_info->quant;
     s->huff = a->cod_info->huffman;
     s->bits = s->quant.part2_length + s->huff.part2_3_length;
-    vq_error(a,s);
-    s->peak = 0.;
+    vq_error(a, s);
 }
 
-static void vq_restore(const algo_t *a, const vq_state *s)
-{
-    a->cod_info->quant = s->quant;
-    a->cod_info->huffman = s->huff;
-}
-
-static int vq_valid(const algo_t *a, const int minimum[SFBMAX])
+static int
+vq_valid(const algo_t *a, const int minimum[SFBMAX])
 {
     const gr_info *gi = a->cod_info;
     int b, off = 0;
-    if(gi->quant.global_gain < 0 || gi->quant.global_gain > 255) return 0;
-    for(b = 0; b < SFBMAX && off <= gi->granule.max_nonzero_coeff; ++b) {
-        int step = sfb_quant_step(gi,b);
-        if(step < 0 || step > 255 || step < minimum[b]) return 0;
+
+    if (gi->quant.global_gain < 0 || gi->quant.global_gain > 255)
+        return 0;
+    for (b = 0; b < SFBMAX && off <= gi->granule.max_nonzero_coeff; ++b) {
+        int step = sfb_quant_step(gi, b);
+        if (step < 0 || step > 255 || step < minimum[b])
+            return 0;
         off += gi->granule.width[b];
     }
     return 1;
 }
 
-static void vq_try(const algo_t *a, const LAME_FLOAT allowed[SFBMAX], const int minimum[SFBMAX],
-                   const vq_context *c, const vq_state *initial, vq_state *best, int requant, int peak_objective, int band)
+/* Accept a single-band trial only if it reduces reconstruction error
+ * without exceeding the initial masking and bit-budget bounds.
+ * Bit counting is deferred until the numerical checks have passed. */
+static void
+vq_try(const algo_t *a, const LAME_FLOAT allowed[SFBMAX], const int minimum[SFBMAX],
+       const vq_context *c, const vq_state *initial, vq_state *best, int band)
 {
     gr_info *gi = a->cod_info;
-    vq_state trial;
-    int b;
-    int peak_ready = 0;
-    /* The local objective requires a strict improvement, so a change in an
-     * inactive band cannot win. For short blocks scale_bitcount changes only
-     * packing metadata; defer that and the Huffman scan until after metrics. */
-    if(band>=0 && c->n[band]==0) goto reject;
-    if(band>=0 && best->valid) {
-        int step=sfb_quant_step(gi,band);
-        if(step<0 || step>255 || step<minimum[band]) {
-            gi->quant.scalefac[band]=best->quant.scalefac[band]; return;
-        }
-    } else
-    if(!vq_valid(a,minimum) || (band<0 && scale_bitcount(a->gfc,gi))) goto reject;
-    if(requant) {
-        if(band>=0) { if(c->n[band]>0) vq_quantize_band(a,band,c->off[band]); }
-        else
-        quantize_x34(a);
-    }
-    if(band>=0) {
-        int j,off=c->off[band];
-        trial.error[band]=best->error[band];
-        if(c->n[band]>0) {
-            double step=POW20(a->gfc,sfb_quant_step(gi,band));
-            trial.error[band]=0.;
-            for(j=0;j<c->n[band];++j) {
-                double e=fabs(gi->granule.xr[off+j])-step*a->gfc->qtables.pow43[gi->quant.l3_enc[off+j]];
-                trial.error[band]+=e*e;
-            }
-        }
-        if(!(trial.error[band] < best->error[band])) {
-            gi->quant.scalefac[band]=best->quant.scalefac[band];
-            memcpy(gi->quant.l3_enc+off,best->quant.l3_enc+off,c->n[band]*sizeof(int));
+    int const off = c->off[band];
+    int const n = c->n[band];
+    double error, sum, step, limit;
+    int b, j;
+
+    if (n == 0)
+        goto reject;
+    if (best->valid) {
+        int quant_step = sfb_quant_step(gi, band);
+        if (quant_step < 0 || quant_step > 255 || quant_step < minimum[band]) {
+            gi->quant.scalefac[band] = best->quant.scalefac[band];
             return;
         }
-        trial.sum=0.;
-        for(b=0;b<SFBMAX && c->off[b]<=gi->granule.max_nonzero_coeff;++b) trial.sum+=(b==band?trial.error[b]:best->error[b]);
-    } else
-    vq_error(a,&trial);
-    for(b = band>=0?band:0; b < (band>=0?band+1:SFBMAX); ++b) {
-        double limit = b < gi->granule.psymax ? (double)allowed[b] : initial->error[b];
-        if(trial.error[b] > Max(initial->error[b],limit) + 1e-30) goto reject;
     }
-    if(peak_objective==1) {
-        if(trial.sum>initial->sum*1.001+1e-30) goto reject;
-    } else if(!(trial.sum<best->sum-1e-30)) goto reject;
-    if(band<0) {
-    gi->huffman.part2_3_length = noquant_count_bits(a->gfc,gi,0);
-    if(gi->huffman.part2_3_length + gi->quant.part2_length > initial->bits) goto reject;
-    }
-    if(peak_objective == 1) {
+    else if (!vq_valid(a, minimum))
         goto reject;
-    } else {
-        if(!(trial.sum < best->sum - 1e-30)) goto reject;
+
+    vq_quantize_band(a, band, off);
+
+    step = POW20(a->gfc, sfb_quant_step(gi, band));
+    error = 0.;
+    for (j = 0; j < n; ++j) {
+        double e = fabs(gi->granule.xr[off + j])
+            - step * a->gfc->qtables.pow43[gi->quant.l3_enc[off + j]];
+        error += e * e;
     }
-    if(band>=0) {
-        if(scale_bitcount(a->gfc,gi)) goto reject;
-        if(a->gfc->cfg.use_best_huffman != 2 &&
-           memcmp(gi->quant.l3_enc+c->off[band],best->quant.l3_enc+c->off[band],c->n[band]*sizeof(int))==0)
-            gi->huffman=best->huff;
-        else
-            gi->huffman.part2_3_length=noquant_count_bits(a->gfc,gi,0);
-        if(gi->huffman.part2_3_length+gi->quant.part2_length>initial->bits) goto reject;
-    }
-    if(!peak_ready) {
-        trial.peak=0.;
-    }
-    best->sum=trial.sum; best->peak=trial.peak;
-    if(band>=0) best->error[band]=trial.error[band];
-    else memcpy(best->error,trial.error,sizeof(best->error));
-    if(band>=0) {
-        memcpy(&best->quant,&gi->quant,offsetof(gr_quant,l3_enc));
-        if(c->n[band]>0) memcpy(best->quant.l3_enc+c->off[band],gi->quant.l3_enc+c->off[band],c->n[band]*sizeof(int));
-    } else
-    best->quant=gi->quant;
-    best->huff=gi->huffman;
-    best->bits=gi->quant.part2_length+gi->huffman.part2_3_length;
-    best->valid=1;
-    return;
-reject:
-    if(band>=0) {
-        memcpy(&gi->quant,&best->quant,offsetof(gr_quant,l3_enc));
-        if(c->n[band]>0) memcpy(gi->quant.l3_enc+c->off[band],best->quant.l3_enc+c->off[band],c->n[band]*sizeof(int));
-        gi->huffman=best->huff;
+    if (!(error < best->error[band])) {
+        gi->quant.scalefac[band] = best->quant.scalefac[band];
+        memcpy(gi->quant.l3_enc + off, best->quant.l3_enc + off, n * sizeof(int));
         return;
     }
-    vq_restore(a,best);
+
+    /* Preserve the ordered accumulation of the complete granule error. */
+    sum = 0.;
+    for (b = 0; b < SFBMAX && c->off[b] <= gi->granule.max_nonzero_coeff; ++b)
+        sum += b == band ? error : best->error[b];
+
+    limit = band < gi->granule.psymax ? (double)allowed[band] : initial->error[band];
+    if (error > Max(initial->error[band], limit) + 1e-30 || !(sum < best->sum - 1e-30))
+        goto reject;
+
+    if (scale_bitcount(a->gfc, gi))
+        goto reject;
+    if (a->gfc->cfg.use_best_huffman != 2 &&
+        memcmp(gi->quant.l3_enc + off, best->quant.l3_enc + off, n * sizeof(int)) == 0)
+        gi->huffman = best->huff;
+    else
+        gi->huffman.part2_3_length = noquant_count_bits(a->gfc, gi, 0);
+    if (gi->huffman.part2_3_length + gi->quant.part2_length > initial->bits)
+        goto reject;
+
+    best->sum = sum;
+    best->error[band] = error;
+    memcpy(&best->quant, &gi->quant, offsetof(gr_quant, l3_enc));
+    memcpy(best->quant.l3_enc + off, gi->quant.l3_enc + off, n * sizeof(int));
+    best->huff = gi->huffman;
+    best->valid = 1;
+    return;
+
+reject:
+    memcpy(&gi->quant, &best->quant, offsetof(gr_quant, l3_enc));
+    if (n > 0)
+        memcpy(gi->quant.l3_enc + off, best->quant.l3_enc + off, n * sizeof(int));
+    gi->huffman = best->huff;
 }
 
-static void vq_search(const algo_t *a, const LAME_FLOAT allowed[SFBMAX], const int minimum[SFBMAX])
+static void
+vq_search(const algo_t *a, const LAME_FLOAT allowed[SFBMAX], const int minimum[SFBMAX])
 {
     gr_info *gi = a->cod_info;
     vq_state initial, best;
     vq_context context;
-    int b, delta, w, off = 0, pass;
-    if(!vq_eligible(a)) return;
-    if(!vq_context_init(a,&context)) return;
-    vq_save(a,&context,&initial);
-    initial.valid=vq_valid(a,minimum);
+    int b, delta;
+
+    if (!vq_eligible(a) || !vq_context_init(a, &context))
+        return;
+
+    vq_save(a, &initial);
+    initial.valid = vq_valid(a, minimum);
     best = initial;
-    {
-        int objective = 0;
-        for(b = 0; b < gi->granule.sfbmax; ++b) for(delta = -1; delta <= 1; delta += 2) {
+
+    for (b = 0; b < gi->granule.sfbmax; ++b) {
+        for (delta = -1; delta <= 1; delta += 2) {
             int sf;
-            if(context.n[b] == 0 || best.error[b] == 0.) continue;
+            if (context.n[b] == 0 || best.error[b] == 0.)
+                continue;
             sf = gi->quant.scalefac[b] + delta;
-            if(sf < 0 || sf > max_range_short[b]) continue;
+            if (sf < 0 || sf > max_range_short[b])
+                continue;
             gi->quant.scalefac[b] = sf;
-            vq_try(a,allowed,minimum,&context,&initial,&best,1,objective,b);
+            vq_try(a, allowed, minimum, &context, &initial, &best, b);
         }
     }
-    (void)b; (void)delta; (void)w; (void)off; (void)pass;
 }
 
 static int
@@ -1577,7 +1575,7 @@ search_scalefactors(algo_t that_[2][2], const LAME_FLOAT l3_xmin[2][2][SFBMAX], 
 
                 vbrmax = block_sf(that, l3_xmin[gr][ch], sfwork, vbrsfmin);
                 that->alloc(that, sfwork, vbrsfmin, vbrmax);
-                core_vbr_grid_v50(that, sfwork, vbrsfmin, l3_xmin[gr][ch]);
+                refine_vbr_gain_grid(that, sfwork, vbrsfmin, l3_xmin[gr][ch]);
                 bitcount(that);
             }
             else {
@@ -1609,7 +1607,6 @@ quantize_as_is(lame_internal_flags * gfc, algo_t that_[2][2], const int max_bits
     int const nch = cfg->channels_out;
     int     gr, ch;
 
-    (void)allowed; (void)minimum;
     /* encode 'as is'
      */
     bud->use_fr = 0;

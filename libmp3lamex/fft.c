@@ -57,11 +57,25 @@
 
 
 
+/** \internal \brief The number of passes after the first: 1024 = 4^5. */
+#define TRI_SIZE (5-1)
+
+/**
+ * \internal
+ * \brief The cosine and the sine of the rotation step of each pass after the
+ *        first.
+ */
+static const LAME_FLOAT costab[TRI_SIZE * 2] = {
+    9.238795325112867e-01, 3.826834323650898e-01,
+    9.951847266721969e-01, 9.801714032956060e-02,
+    9.996988186962042e-01, 2.454122852291229e-02,
+    9.999811752826011e-01, 6.135884649154475e-03
+};
+
 static void
-fht(LAME_FLOAT * fz, int n)
+fht(LAME_FLOAT * fz, int n, const LAME_FLOAT rotation[4][FHT_ROTATIONS])
 {
-    const LAME_FLOAT *tri = costab;
-    int     k4;
+    int     k4, offset = 0;
     LAME_FLOAT  *fi, *gi;
     LAME_FLOAT const *fn;
 
@@ -69,7 +83,6 @@ fht(LAME_FLOAT * fz, int n)
     fn = fz + n;
     k4 = 4;
     do {
-        LAME_FLOAT   s1, c1;
         int     i, k1, k2, k3, kx;
         kx = k4 >> 1;
         k1 = k4;
@@ -77,12 +90,10 @@ fht(LAME_FLOAT * fz, int n)
         k3 = k2 + k1;
         k4 = k2 << 1;
         fht_pass_head(fz, fn, k1, k2, k3, k4, kx);
-        c1 = tri[0];
-        s1 = tri[1];
         for (i = 1; i < kx; i++) {
-            LAME_FLOAT   c2, s2;
-            c2 = 1 - (2 * s1) * s1;
-            s2 = (2 * s1) * c1;
+            int const j = offset + i - 1;
+            LAME_FLOAT const c1 = rotation[0][j], s1 = rotation[1][j];
+            LAME_FLOAT const c2 = rotation[2][j], s2 = rotation[3][j];
             fi = fz + i;
             gi = fz + k1 - i;
             do {
@@ -114,11 +125,8 @@ fht(LAME_FLOAT * fz, int n)
                 gi += k4;
                 fi += k4;
             } while (fi < fn);
-            c2 = c1;
-            c1 = c2 * tri[0] - s1 * tri[1];
-            s1 = c2 * tri[1] + s1 * tri[0];
         }
-        tri += 2;
+        offset += kx - 1;
     } while (k4 < n);
 }
 
@@ -189,7 +197,7 @@ fft_short(lame_internal_flags const *const gfc,
                        w[i + 0x41] * s[i + 0x41], w[0x3e - i] * s[i + 0xc1]);
         } while (--j >= 0);
 
-        gfc->fft_fht(x, BLKSIZE_s / 2); /* fht() takes half the length */
+        gfc->fft_fht(x, BLKSIZE_s / 2, gfc->cd_psy->fft_rotation); /* fht() takes half the length */
     }
 }
 
@@ -212,7 +220,7 @@ fft_long(lame_internal_flags const *const gfc,
                    w[i + 0x101] * s[i + 0x101], w[i + 0x301] * s[i + 0x301]);
     } while (--jj >= 0);
 
-    gfc->fft_fht(x, BLKSIZE / 2); /* fht() takes half the length */
+    gfc->fft_fht(x, BLKSIZE / 2, gfc->cd_psy->fft_rotation); /* fht() takes half the length */
 }
 
 /**
@@ -244,6 +252,27 @@ init_fft(lame_internal_flags * const gfc)
 
     for (i = 0; i < BLKSIZE_s / 2; i++)
         gfc->cd_psy->window_s[i] = 0.5 * (1.0 - cos(2.0 * PI * (i + 0.5) / BLKSIZE_s));
+
+    /* Generate the original recurrence once, at the selected precision.
+     * The short transform uses the first three stages of the same table. */
+    {
+        int offset = 0;
+        for (int pass = 0, kx = 2; pass < TRI_SIZE; ++pass, kx *= 4) {
+            const LAME_FLOAT *tri = costab + 2 * pass;
+            LAME_FLOAT c1 = tri[0], s1 = tri[1];
+            for (int j = 1; j < kx; ++j) {
+                LAME_FLOAT const oldc = c1;
+                gfc->cd_psy->fft_rotation[0][offset] = c1;
+                gfc->cd_psy->fft_rotation[1][offset] = s1;
+                gfc->cd_psy->fft_rotation[2][offset] = 1 - (2 * s1) * s1;
+                gfc->cd_psy->fft_rotation[3][offset] = (2 * s1) * c1;
+                ++offset;
+                c1 = oldc * tri[0] - s1 * tri[1];
+                s1 = oldc * tri[1] + s1 * tri[0];
+            }
+        }
+        assert(offset <= FHT_ROTATIONS);
+    }
 
     if(!gfc->fft_fht)
         gfc->fft_fht = fht;

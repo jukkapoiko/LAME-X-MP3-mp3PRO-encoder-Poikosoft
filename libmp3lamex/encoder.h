@@ -123,6 +123,8 @@
 
 /* FFT sizes */
 #define BLKSIZE       1024
+/* Number of nontrivial radix-4 rotations for a 1024-point FHT. */
+#define FHT_ROTATIONS (1 + 7 + 31 + 127)
 #define HBLKSIZE      (BLKSIZE/2 + 1)
 #define BLKSIZE_s     256
 #define HBLKSIZE_s    (BLKSIZE_s/2 + 1)

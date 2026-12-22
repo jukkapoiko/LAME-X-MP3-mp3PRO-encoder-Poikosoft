@@ -42,6 +42,9 @@
 
 #if LAME_HUFFMAN_SSE2 || LAME_HUFFMAN_AVX2
 #include "vector/lame_intrin.h"
+#if LAME_HUFFMAN_SSE2
+#include <emmintrin.h>
+#endif
 
 /* Keep small regions scalar. Maximum-only, escape-table and triple-table
  * searches have different costs; use independent length thresholds. The
@@ -143,6 +146,35 @@ static const struct {
 
 
 
+#if LAME_HUFFMAN_SSE2
+/** Apply the half-step selection to four coefficients at a time.
+ * Comparisons are in the original encoder precision. */
+static SSE_FUNCTION void
+pseudohalf_sse2(const LAME_FLOAT *xr, int *ix, int n, LAME_FLOAT roundfac)
+{
+    int k = 0;
+#if LAME_USE_FLOAT32
+    __m128 const limit = _mm_set1_ps(roundfac);
+    for (; k + 4 <= n; k += 4) {
+        __m128i mask = _mm_castps_si128(_mm_cmpge_ps(_mm_loadu_ps(xr + k), limit));
+        _mm_storeu_si128((__m128i *)(void *)(ix + k),
+                         _mm_and_si128(mask, _mm_loadu_si128((const __m128i *)(const void *)(ix + k))));
+    }
+#else
+    __m128d const limit = _mm_set1_pd(roundfac);
+    for (; k + 4 <= n; k += 4) {
+        __m128i lo = _mm_castpd_si128(_mm_cmpge_pd(_mm_loadu_pd(xr + k), limit));
+        __m128i hi = _mm_castpd_si128(_mm_cmpge_pd(_mm_loadu_pd(xr + k + 2), limit));
+        __m128i mask = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(lo), _mm_castsi128_ps(hi), _MM_SHUFFLE(2, 0, 2, 0)));
+        _mm_storeu_si128((__m128i *)(void *)(ix + k),
+                         _mm_and_si128(mask, _mm_loadu_si128((const __m128i *)(const void *)(ix + k))));
+    }
+#endif
+    for (; k < n; ++k)
+        ix[k] = (xr[k] >= roundfac) ? ix[k] : 0;
+}
+#endif
+
 static void
 quantize_lines_xrpow_01(unsigned int l, LAME_FLOAT istep, const LAME_FLOAT * xr, int *ix, const LAME_FLOAT *boundary)
 {
@@ -205,6 +237,17 @@ quantize_xrpow(const LAME_FLOAT * xp, int *pi, LAME_FLOAT istep, gr_info const *
        probably provide a noticeable speedup */
     prev_data_use = (prev_noise && (cod_info->quant.global_gain == prev_noise->global_gain));
 
+    /* Without a reusable band or a 0/1 tail, the entire active spectrum
+     * is one contiguous quantization run. Keep the same even-length tail. */
+    if (!prev_data_use &&
+        (!prev_noise || prev_noise->sfb_count1 <= 0 ||
+         cod_info->granule.block_type != NORM_TYPE)) {
+        int const last = cod_info->granule.max_nonzero_coeff;
+        memset(pi + last, 0, (SAMPLES_PER_GRANULE - last) * sizeof(*pi));
+        quantize_lines_xrpow_v(last + 1, istep, xp, pi, impl, tables);
+        return;
+    }
+
     if (cod_info->granule.block_type == SHORT_TYPE)
         sfbmax = SFBMAX - 1;
     else
@@ -213,7 +256,10 @@ quantize_xrpow(const LAME_FLOAT * xp, int *pi, LAME_FLOAT istep, gr_info const *
     for (sfb = 0; sfb <= sfbmax; sfb++) {
         int     step = -1;
 
-        if (prev_data_use || cod_info->granule.block_type == NORM_TYPE) {
+        if (prev_data_use ||
+            (cod_info->granule.block_type == NORM_TYPE && prev_noise &&
+             prev_noise->sfb_count1 > 0 && sfb >= prev_noise->sfb_count1 &&
+             prev_noise->step[sfb] > 0)) {
             step = sfb_quant_step(cod_info, sfb);
         }
         assert(cod_info->granule.width[sfb] >= 0);
@@ -517,7 +563,7 @@ count_bit_noESC_from3(const int *ix, const int *end, int max, unsigned int * s,
 }
 
 
-/* VR22: one immutable packed table lookup per coefficient pair.
+/* One immutable packed table lookup per coefficient pair.
  * 288 pairs cannot overflow a 16-bit accumulator. Preserve original ties. */
 static int
 count_bit_noESC_from3_packed(const int *ix, const int *end, int max, unsigned int *s)
@@ -588,8 +634,7 @@ choose_table_x(const int *ix, const int *const end, int *const _s, vector_impl_t
     int     choice, choice2;
     max = ix_max_v(ix, end, impl);
 
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
-     * Direct dispatch for the small maxima; exact escape threshold tree. */
+    /* Direct dispatch for the small maxima; exact escape threshold tree. */
     if(max <= 15u) {
         if(max == 0u) return 0;
         if(max == 1u) return count_bit_noESC(ix, end, max, s, impl);
@@ -656,8 +701,7 @@ int simd_huffman_packed_avx2(const int *ix, const int *end, int *s)
 /*************************************************************************/
 /*	      count_bit							 */
 /*************************************************************************/
-/* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
- * Exact count1 lengths in both the primary and shifted-region search. */
+/* Exact count1 lengths in both the primary and shifted-region search. */
 static const uint32_t count1_lengths[16] = {
     0x00040001u, 0x00050005u, 0x00050005u, 0x00060007u,
     0x00050005u, 0x00060008u, 0x00060007u, 0x00070009u,
@@ -686,8 +730,7 @@ noquant_count_bits(lame_internal_flags const *const gfc,
     gi->huffman.count1 = i;
 
     /* Determines the number of bits to encode the quadruples. */
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
-     * t32l and t33l packed together. At most 144 quadruples; neither
+    /* t32l and t33l packed together. At most 144 quadruples; neither
      * 16-bit field can carry into the other. The table is immutable. */
     {
         uint32_t totals = 0;
@@ -754,7 +797,6 @@ noquant_count_bits(lame_internal_flags const *const gfc,
     }
     else {
         gi->huffman.region0_count = SWITCHED_REGION0_COUNT;
-        /*gi->region1_count = SBPSY_l - 7 - 1; */
         gi->huffman.region1_count = SBMAX_l - 1 - SWITCHED_REGION0_COUNT - 1;
         a1 = gfc->scalefac_band.l[SWITCHED_REGION0_COUNT + 1];
         a2 = i;
@@ -817,17 +859,23 @@ count_bits(lame_internal_flags const *const gfc,
         /* 0.634521682242439 = 0.5946*2**(.5*0.1875) */
         int const gain = gi->quant.global_gain + gi->quant.scalefac_scale;
         const LAME_FLOAT roundfac = 0.634521682242439 / IPOW20(gfc, gain);
-        for (sfb = 0; sfb < gi->granule.sfbmax; sfb++) {
-            int const width = gi->granule.width[sfb];
-            assert(width >= 0);
-            if (!gfc->sv_qnt.pseudohalf[sfb]) {
+        for (sfb = 0; sfb < gi->granule.sfbmax;) {
+            int const start = j;
+            int const active = gfc->sv_qnt.pseudohalf[sfb];
+            do {
+                int const width = gi->granule.width[sfb++];
+                assert(width >= 0);
                 j += width;
-            }
-            else {
-                int     k;
-                for (k = j, j += width; k < j; ++k) {
-                    ix[k] = (xr[k] >= roundfac) ? ix[k] : 0;
+            } while (sfb < gi->granule.sfbmax && gfc->sv_qnt.pseudohalf[sfb] == active);
+            if (active) {
+#if LAME_HUFFMAN_SSE2
+                if (vector_implementation(gfc) >= VECTOR_IMPL_SSE2 && j - start >= 8) {
+                    pseudohalf_sse2(xr + start, ix + start, j - start, roundfac);
+                    continue;
                 }
+#endif
+                for (int k = start; k < j; ++k)
+                    ix[k] = (xr[k] >= roundfac) ? ix[k] : 0;
             }
         }
     }
@@ -883,8 +931,7 @@ recalc_divide_init_original(const lame_internal_flags * const gfc,
     }
 }
 
-/* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com
- * Reuse exact per-band costs across overlapping region divisions.
+/* Reuse exact per-band costs across overlapping region divisions.
  * Each group uses the same packed lengths as choose_table_x().
  * All mutable data belongs to this single granule search. */
 typedef struct {

@@ -143,7 +143,6 @@ extern  "C" {
 
 
     typedef struct {
-        /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
         uint64_t *bag;       /* exact cumulative bitrate sum */
         uint64_t nBytesWritten;      /* the bytes of the stream so far, 64 bits everywhere */
         uint64_t sum;        /* what we have seen so far */
@@ -177,6 +176,10 @@ extern  "C" {
         LAME_FLOAT   psfb12[PSFB12]; /* ATH for partitionned sfb12 in short blocks */
         LAME_FLOAT   cb_l[CBANDS]; /* ATH for long block convolution bands */
         LAME_FLOAT   cb_s[CBANDS]; /* ATH for short block convolution bands */
+        LAME_FLOAT   cached_adjust_factor;
+        LAME_FLOAT   cached_l[SBMAX_l], cached_s[SBMAX_s];
+        int          cached_l_count;
+        unsigned int cached_s_mask;
         LAME_FLOAT   eql_w[BLKSIZE / 2]; /* equal loudness weights (based on ATH) */
     } ATH_t;
 
@@ -210,6 +213,8 @@ extern  "C" {
      */
     typedef struct {
         LAME_FLOAT window[BLKSIZE], window_s[BLKSIZE_s / 2];
+        /* c1, s1, c2, s2 for 1 + 7 + 31 + 127 FHT rotations. */
+        LAME_FLOAT fft_rotation[4][FHT_ROTATIONS];
         PsyConst_CB2SB_t l;
         PsyConst_CB2SB_t s;
         PsyConst_CB2SB_t l_to_s;
@@ -652,8 +657,9 @@ extern  "C" {
 
         /* functions to replace with CPU feature optimized versions in takehiro.c */
         int     (*choose_table) (const int *ix, const int *const end, int *const s);
-        void    (*fft_fht) (LAME_FLOAT *, int);
+        void    (*fft_fht) (LAME_FLOAT *, int, const LAME_FLOAT (*)[FHT_ROTATIONS]);
 		void (*psy_hpf)(const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT *);
+        int (*psy_mask_index)(const LAME_FLOAT *, const LAME_FLOAT *, const int *, unsigned char *, int);
         void    (*init_xrpow_core) (gr_info * const cod_info, LAME_FLOAT xrpow[SAMPLES_PER_GRANULE], int upper,
                                     LAME_FLOAT * sum);
 

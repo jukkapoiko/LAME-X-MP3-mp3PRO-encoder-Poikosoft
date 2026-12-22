@@ -308,43 +308,43 @@ compute_ath(lame_internal_flags const* gfc)
         }
     }
 
-    /*  work in progress, don't rely on it too much
-     */
     gfc->ATH->floor = 10. * log10(ATHmdct(cfg, -1.));
+    gfc->ATH->cached_l_count = 0;
+    gfc->ATH->cached_s_mask = 0;
 }
 
 
-static double const payload_long[2][4] = 
-{ {-0.000, -0.000, -0.000, +0.000}
-, {-0.500, -0.250, -0.025, +0.500}
+/* Fixed long-block masking offsets (dB). */
+static double const masking_offset_long[4] = {
+    -0.500, -0.250, -0.025, +0.500
 };
-static double const payload_short[2][4] = 
-{ {-0.000, -0.000, -0.000, +0.000}
-, {-2.000, -1.000, -0.050, +0.500}
+/* Fixed short-block masking offsets (dB). */
+static double const masking_offset_short[4] = {
+    -2.000, -1.000, -0.050, +0.500
 };
 
 /* Rate prior only: actual region and count1 lengths are still counted by
  * the ordinary Huffman search. No runtime pair statistics or extra passes. */
 static double
-rounding_prior_v55(int q)
+huffman_rounding_prior(int q)
 {
-	static const int ids[] = {7, 9, 12, 15};
-	static const int weights[] = {4, 2, 1, 1};
-	int t, y;
-	double delta = 0.0;
+    static const int ids[] = {7, 9, 12, 15};
+    static const int weights[] = {4, 2, 1, 1};
+    int t, y;
+    double delta = 0.0;
 
-	for(t = 0; t < 4; ++t) {
-		const struct huffcodetab *h = &ht[ids[t]];
-		for(y = 0; y < 4; ++y) {
-			int a = h->hlen[q * h->xlen + y];
-			int b = h->hlen[(q + 1) * h->xlen + y];
-			delta += weights[y] * (b - a);
-		}
-	}
+    for (t = 0; t < 4; ++t) {
+        const struct huffcodetab *h = &ht[ids[t]];
+        for (y = 0; y < 4; ++y) {
+            int a = h->hlen[q * h->xlen + y];
+            int b = h->hlen[(q + 1) * h->xlen + y];
+            delta += weights[y] * (b - a);
+        }
+    }
 
-	/* Limit shift to 4% of the adjacent reconstruction interval. */
-	delta *= 0.0125 / 32.0;
-	return Max(-0.04, Min(0.04, delta));
+    /* Limit shift to 4% of the adjacent reconstruction interval. */
+    delta *= 0.0125 / 32.0;
+    return Max(-0.04, Min(0.04, delta));
 }
 
 /************************************************************************/
@@ -356,7 +356,7 @@ iteration_init(lame_internal_flags * gfc)
     SessionConfig_t const *const cfg = &gfc->cfg;
     III_side_info_t *const l3_side = &gfc->l3_side;
     LAME_FLOAT   adjust, db;
-    int     i, sel;
+    int     i;
 
     if (gfc->iteration_init_init == 0) {
         gfc->iteration_init_init = 1;
@@ -368,15 +368,14 @@ iteration_init(lame_internal_flags * gfc)
         for (i = 1; i < PRECALC_SIZE; i++)
             gfc->qtables.pow43[i] = pow((LAME_FLOAT) i, 4.0 / 3.0);
 
-        /* Float64 uses the decision boundary directly. The legacy grid is
-         * allocated and initialized only in an explicitly legacy build. */
+        /* Build the quantizer decision boundaries in the selected precision.
+         * The same boundaries are used by quantization and noise estimation. */
         for (i = 0; i < PRECALC_SIZE - 1; ++i) {
             double const b = gfc->qtables.pow43[i + 1];
             double const midpoint = 0.5 * (gfc->qtables.pow43[i] + b);
             double const boundary = pow(midpoint, 0.75);
             gfc->qtables.q64_boundary[i] = midpoint > b ? pow(b, 0.75) : boundary;
         }
-        /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
         if(cfg->version == 1
 #if LAME_ENABLE_MP3PRO
            && !gfc->mp3pro_stream && !gfc->mp3pro_provider && !gfc->mp3pro_native_profile
@@ -389,7 +388,7 @@ iteration_init(lame_internal_flags * gfc)
 			for(i = 0; i <= last; ++i) {
 				double a = gfc->qtables.pow43[i];
 				double b = gfc->qtables.pow43[i + 1];
-				double shift = mode == 1 ? 0.025 : rounding_prior_v55(i);
+				double shift = mode == 1 ? 0.025 : huffman_rounding_prior(i);
 				if(cfg->vbr == vbr_abr) shift *= 1.5;
 				else if(cfg->vbr == vbr_off) shift *= 1.25;
 				gfc->qtables.q64_boundary[i] = pow(a + (0.5 + shift) * (b - a), 0.75);
@@ -409,47 +408,47 @@ iteration_init(lame_internal_flags * gfc)
         huffman_init(gfc);
         init_xrpow_core_init(gfc);
 
-        sel = 1;/* RH: all modes like vbr-new (cfg->vbr == vbr_mt || cfg->vbr == vbr_mtrh) ? 1 : 0;*/
+        /* Apply the fixed masking offsets in all encoding modes. */
 
         /* long */
-        db = cfg->adjust_bass_db + payload_long[sel][0];
+        db = cfg->adjust_bass_db + masking_offset_long[0];
         adjust = pow(10., db * 0.1);
         for (i = 0; i <= 6; ++i) {
             gfc->sv_qnt.longfact[i] = adjust;
         }
-        db = cfg->adjust_alto_db + payload_long[sel][1];
+        db = cfg->adjust_alto_db + masking_offset_long[1];
         adjust = pow(10., db * 0.1);
         for (; i <= 13; ++i) {
             gfc->sv_qnt.longfact[i] = adjust;
         }
-        db = cfg->adjust_treble_db + payload_long[sel][2];
+        db = cfg->adjust_treble_db + masking_offset_long[2];
         adjust = pow(10., db * 0.1);
         for (; i <= 20; ++i) {
             gfc->sv_qnt.longfact[i] = adjust;
         }
-        db = cfg->adjust_sfb21_db + payload_long[sel][3];
+        db = cfg->adjust_sfb21_db + masking_offset_long[3];
         adjust = pow(10., db * 0.1);
         for (; i < SBMAX_l; ++i) {
             gfc->sv_qnt.longfact[i] = adjust;
         }
 
         /* short */
-        db = cfg->adjust_bass_db + payload_short[sel][0];
+        db = cfg->adjust_bass_db + masking_offset_short[0];
         adjust = pow(10., db * 0.1);
         for (i = 0; i <= 2; ++i) {
             gfc->sv_qnt.shortfact[i] = adjust;
         }
-        db = cfg->adjust_alto_db + payload_short[sel][1];
+        db = cfg->adjust_alto_db + masking_offset_short[1];
         adjust = pow(10., db * 0.1);
         for (; i <= 6; ++i) {
             gfc->sv_qnt.shortfact[i] = adjust;
         }
-        db = cfg->adjust_treble_db + payload_short[sel][2];
+        db = cfg->adjust_treble_db + masking_offset_short[2];
         adjust = pow(10., db * 0.1);
         for (; i <= 11; ++i) {
             gfc->sv_qnt.shortfact[i] = adjust;
         }
-        db = cfg->adjust_sfb21_db + payload_short[sel][3];
+        db = cfg->adjust_sfb21_db + masking_offset_short[3];
         adjust = pow(10., db * 0.1);
         for (; i < SBMAX_s; ++i) {
             gfc->sv_qnt.shortfact[i] = adjust;
@@ -619,8 +618,6 @@ reduce_side(int targ_bits[2], LAME_FLOAT ms_ener_ratio, int mean_bits, int max_b
 LAME_FLOAT
 athAdjust(LAME_FLOAT a, LAME_FLOAT x, LAME_FLOAT athFloor, double ATHfixpoint)
 {
-    /*  work in progress
-     */
     LAME_FLOAT const o = 90.30873362;
     LAME_FLOAT const p = (ATHfixpoint < 1.) ? 94.82444863 : ATHfixpoint;
     LAME_FLOAT   u = FAST_LOG10_X(x, 10.0);
@@ -711,26 +708,57 @@ calc_xmin(lame_internal_flags const *gfc,
 {
     SessionConfig_t const *const cfg = &gfc->cfg;
     int     sfb, gsfb, j = 0, ath_over = 0;
-    ATH_t const *const ATH = gfc->ATH;
+    ATH_t *const ATH = gfc->ATH;
     const LAME_FLOAT *const xr = cod_info->granule.xr;
+    int const protect_concentrated =
+        (0
+#if LAME_ENABLE_MP3PRO
+         || gfc->mp3pro_stream
+#endif
+         || (cfg->version == 1 && !LAME_VR_NATIVE_VBR(gfc))) &&
+        cod_info->granule.block_type == NORM_TYPE && !cfg->ATHonly;
+
+    /* Adjusted ATH is identical for every granule/channel with the same
+     * loudness factor. Keep the cached values in this encoder instance. */
+    if (ATH->cached_adjust_factor != ATH->adjust_factor) {
+        ATH->cached_adjust_factor = ATH->adjust_factor;
+        ATH->cached_l_count = 0;
+        ATH->cached_s_mask = 0;
+    }
+    for (gsfb = ATH->cached_l_count; gsfb < cod_info->granule.psy_lmax; ++gsfb)
+        ATH->cached_l[gsfb] = athAdjust(ATH->adjust_factor, ATH->l[gsfb], ATH->floor, cfg->ATHfixpoint);
+    if (gsfb > ATH->cached_l_count)
+        ATH->cached_l_count = gsfb;
 
     for (gsfb = 0; gsfb < cod_info->granule.psy_lmax; gsfb++) {
         LAME_FLOAT   en0, xmin;
         LAME_FLOAT   rh1, rh2, rh3;
+        LAME_FLOAT peak = 0;
         int     width, l;
 
-        xmin = athAdjust(ATH->adjust_factor, ATH->l[gsfb], ATH->floor, cfg->ATHfixpoint);
+        xmin = ATH->cached_l[gsfb];
         xmin *= gfc->sv_qnt.longfact[gsfb];
 
         width = cod_info->granule.width[gsfb];
         rh1 = xmin / width;
         rh2 = DBL_EPSILON;
         en0 = 0.0;
-        for (l = 0; l < width; ++l) {
-            LAME_FLOAT const xa = xr[j++];
-            LAME_FLOAT const x2 = xa * xa;
-            en0 += x2;
-            rh2 += (x2 < rh1) ? x2 : rh1;
+        if (protect_concentrated) {
+            for (l = 0; l < width; ++l) {
+                LAME_FLOAT const xa = xr[j++];
+                LAME_FLOAT const x2 = xa * xa;
+                en0 += x2;
+                rh2 += (x2 < rh1) ? x2 : rh1;
+                if (x2 > peak)
+                    peak = x2;
+            }
+        } else {
+            for (l = 0; l < width; ++l) {
+                LAME_FLOAT const xa = xr[j++];
+                LAME_FLOAT const x2 = xa * xa;
+                en0 += x2;
+                rh2 += (x2 < rh1) ? x2 : rh1;
+            }
         }
         if (en0 > xmin)
             ath_over++;
@@ -760,23 +788,8 @@ calc_xmin(lame_internal_flags const *gfc,
         }
         /* Protect concentrated long-block spectra without lowering the ATH floor.
          * The continuous concentration gate is zero for a flat spectrum. */
-        if ((0
-#if LAME_ENABLE_MP3PRO
-              || gfc->mp3pro_stream
-#endif
-              || (cfg->version == 1 && !LAME_VR_NATIVE_VBR(gfc))
-             ) && cod_info->granule.block_type == NORM_TYPE &&
-            !cfg->ATHonly && en0 > 1e-12 && width > 1 && xmin > rh3) {
-            double peak = 0.0, concentration;
-            int k;
-
-            {
-                for (k = j - width; k < j; ++k) {
-                    double power = xr[k] * xr[k];
-                    if (power > peak) peak = power;
-                }
-                concentration = (peak / en0 - 1.0 / width) / (1.0 - 1.0 / width);
-            }
+        if (protect_concentrated && en0 > 1e-12 && width > 1 && xmin > rh3) {
+            double const concentration = ((double)peak / en0 - 1.0 / width) / (1.0 - 1.0 / width);
             if (concentration > 0.0)
                 xmin = rh3 + (xmin - rh3) * (1.0 - 0.5 * Min(concentration, 1.0));
         }
@@ -828,7 +841,11 @@ calc_xmin(lame_internal_flags const *gfc,
         int     width, b, l;
         LAME_FLOAT   tmpATH;
 
-        tmpATH = athAdjust(ATH->adjust_factor, ATH->s[sfb], ATH->floor, cfg->ATHfixpoint);
+        if (!(ATH->cached_s_mask & (1u << sfb))) {
+            ATH->cached_s[sfb] = athAdjust(ATH->adjust_factor, ATH->s[sfb], ATH->floor, cfg->ATHfixpoint);
+            ATH->cached_s_mask |= 1u << sfb;
+        }
+        tmpATH = ATH->cached_s[sfb];
         tmpATH *= gfc->sv_qnt.shortfact[sfb];
         
         width = cod_info->granule.width[gsfb];
@@ -1013,7 +1030,6 @@ calc_noise(const lame_internal_flags *gfc, gr_info const *const cod_info,
         }
         *distort++ = distort_;
 
-        /*tot_noise *= Max(noise, 1E-20); */
         tot_noise_db += noise;
 
         if (noise > 0.0) {
@@ -1024,7 +1040,6 @@ calc_noise(const lame_internal_flags *gfc, gr_info const *const cod_info,
 
             over++;
             /* multiplying here is adding in dB -but can overflow */
-            /*over_noise *= noise; */
             over_noise_db += noise;
         }
         max_noise = Max(max_noise, noise);

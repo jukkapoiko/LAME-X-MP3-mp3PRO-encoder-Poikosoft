@@ -80,7 +80,6 @@ getframebits(const lame_internal_flags * gfc)
         bit_rate = bitrate_table[cfg->version][eov->bitrate_index];
     else
         bit_rate = cfg->avg_bitrate;
-    /*assert(bit_rate <= 550); */
     assert(8 <= bit_rate && bit_rate <= MAX_FREE_FORMAT_KBPS);
 
     /* main encoding routine toggles padding on and off */
@@ -1017,7 +1016,6 @@ do_gain_analysis(LAME_UNUSED lame_internal_flags * gfc, LAME_UNUSED unsigned cha
     SessionConfig_t const *const cfg = &gfc->cfg;
     RpgStateVar_t const *const rsv = &gfc->sv_rpg;
     RpgResult_t *const rov = &gfc->ov_rpg;
-    /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
     if (cfg->decode_on_the_fly && gfc->hip) { /* decode the frame */
         sample_t pcm_buf[2][1152];
         int     mp3_in = minimum;
@@ -1036,7 +1034,6 @@ do_gain_analysis(LAME_UNUSED lame_internal_flags * gfc, LAME_UNUSED unsigned cha
              * buffered data */
             mp3_in = 0;
 
-            /* Modified by Jukka Poikolainen / Poikosoft | https://www.poikosoft.com */
             if(samples_out < 0) {
                 /* Do not publish a measurement of only part of the track.
                    Keep decode_on_the_fly set: do not switch to input PCM. */

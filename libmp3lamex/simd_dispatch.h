@@ -12,6 +12,9 @@ typedef struct {
 	vector_impl_t transient_fir;
 	int packed_polyphase;
 	lame_src_dot_t src_dot;
+#if LAME_ENABLE_MP3PRO
+	pro_halfband8_t pro_halfband8;
+#endif
 	void (*window_head)(const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT *);
 	void (*alias)(LAME_FLOAT *, const LAME_FLOAT *, const LAME_FLOAT *);
 	void (*midside)(LAME_FLOAT *, LAME_FLOAT *, unsigned int);
@@ -19,7 +22,7 @@ typedef struct {
 
 typedef struct {
 	void (*quantize)(unsigned int, LAME_FLOAT, const LAME_FLOAT *, int *, const LAME_FLOAT *);
-	LAME_FLOAT (*noise)(const LAME_FLOAT *, const LAME_FLOAT *, unsigned int, LAME_FLOAT, LAME_FLOAT, const LAME_FLOAT *, const LAME_FLOAT *);
+	LAME_FLOAT (*noise)(const LAME_FLOAT *, const LAME_FLOAT *, unsigned int, LAME_FLOAT, LAME_FLOAT, const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT);
 	unsigned int quantize_min;
 	unsigned int noise_min;
 	int initialized;

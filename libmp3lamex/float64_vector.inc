@@ -189,7 +189,7 @@ Q64_NAME(midside)(double *left, double *right, unsigned int n)
 /** VBR noise calculation using the selected reconstruction levels.
  * AVX2/FMA3 explicitly fuses reconstruction multiply/subtract. */
 Q64_INLINE double
-Q64_NAME(noise_impl)(const double *xr, const double *xr34, unsigned int n, double step, double step34, const double *boundary, const double *pow43)
+Q64_NAME(noise_impl)(const double *xr, const double *xr34, unsigned int n, double step, double step34, const double *boundary, const double *pow43, double limit)
 {
     unsigned int i = 0;
     double sum = 0;
@@ -217,6 +217,8 @@ Q64_NAME(noise_impl)(const double *xr, const double *xr34, unsigned int n, doubl
 #endif
         Q64_STORE(err,Q64_MUL(e,e));
         for (int j = 0; j < Q64_N; ++j) sum += err[j];
+        if (sum > limit)
+            return sum;
     }
     for (; i < n; ++i) {
         double e = fabs(xr[i]) - step * pow43[q64_level_table(xr34[i] * step34, boundary)];
@@ -228,42 +230,61 @@ Q64_NAME(noise_impl)(const double *xr, const double *xr34, unsigned int n, doubl
 
 /** Complete reconstruction noise, with the original ordered reduction. */
 Q64_ATTR double
-Q64_NAME(noise)(const double *xr, const double *xr34, unsigned int n, double step, double step34, const double *boundary, const double *pow43)
+Q64_NAME(noise)(const double *xr, const double *xr34, unsigned int n, double step, double step34, const double *boundary, const double *pow43, double limit)
 {
-	return Q64_NAME(noise_impl)(xr, xr34, n, step, step34, boundary, pow43);
+	return Q64_NAME(noise_impl)(xr, xr34, n, step, step34, boundary, pow43, limit);
 }
+
+#if Q64_TIER == 2
+/** Four independent interior tonality indices. The sums and denominator
+ * are evaluated in the original sample precision; the division is binary64.
+ * Return the first remaining partition for the scalar edge/tail code. */
+Q64_ATTR int
+Q64_NAME(mask_index)(const double *peak, const double *mean, const int *lines, unsigned char *idx, int n)
+{
+    int b = 1;
+    for (; b + 4 < n; b += 4) {
+        __m128i count = _mm_add_epi32(_mm_loadu_si128((const __m128i *)(const void *)(lines + b - 1)),
+                                      _mm_loadu_si128((const __m128i *)(const void *)(lines + b)));
+        count = _mm_add_epi32(count, _mm_loadu_si128((const __m128i *)(const void *)(lines + b + 1)));
+        count = _mm_sub_epi32(count, _mm_set1_epi32(1));
+        __m256d a, m, denominator;
+        a = _mm256_add_pd(_mm256_add_pd(_mm256_loadu_pd(mean + b - 1), _mm256_loadu_pd(mean + b)), _mm256_loadu_pd(mean + b + 1));
+        m = _mm256_max_pd(_mm256_max_pd(_mm256_loadu_pd(peak + b - 1), _mm256_loadu_pd(peak + b)), _mm256_loadu_pd(peak + b + 1));
+        denominator = _mm256_mul_pd(a, _mm256_cvtepi32_pd(count));
+        __m256d const positive = _mm256_cmp_pd(a, _mm256_setzero_pd(), _CMP_GT_OQ);
+        __m256d const numerator = _mm256_mul_pd(_mm256_set1_pd(20.0),
+                                    _mm256_sub_pd(_mm256_mul_pd(m, _mm256_set1_pd(3.0)), a));
+        denominator = _mm256_blendv_pd(_mm256_set1_pd(1.0), denominator, positive);
+        __m256d const result = _mm256_and_pd(_mm256_div_pd(numerator, denominator), positive);
+        int q[4];
+        _mm_storeu_si128((__m128i *)(void *)q, _mm256_cvttpd_epi32(result));
+        for (int j = 0; j < 4; ++j)
+            idx[b + j] = (unsigned char)Min(q[j], 8);
+    }
+    return b;
+}
+#endif
 
 /** Float64 radix-4 Hartley rotations, vectorized across adjacent offsets.
  * The trigonometric recurrence and arithmetic order match the scalar FHT.
  * The opposite half of each butterfly is loaded/stored in reverse order.
  */
 Q64_ATTR void
-Q64_NAME(fht)(double *fz, int n)
+Q64_NAME(fht)(double *fz, int n, const double rotation[4][FHT_ROTATIONS])
 {
-    const double *tri = costab;
-    int k4 = 4;
+    int k4 = 4, offset = 0;
     double *fi, *gi;
     const double *fn = fz + (n << 1);
     n <<= 1;
     do {
         int i = 1, k1 = k4, k2 = k4 << 1, k3 = k2 + k1, kx = k1 >> 1;
-        double c1 = tri[0], s1 = tri[1];
         k4 = k2 << 1;
         fht_pass_head(fz, fn, k1, k2, k3, k4, kx);
         for (; i + Q64_N <= kx; i += Q64_N) {
-            double c1a[Q64_N], s1a[Q64_N], c2a[Q64_N], s2a[Q64_N];
-            Q64_V vc1, vs1, vc2, vs2;
-            for (int j = 0; j < Q64_N; ++j) {
-                double oldc = c1;
-                c1a[j] = c1;
-                s1a[j] = s1;
-                c2a[j] = 1 - (2 * s1) * s1;
-                s2a[j] = (2 * s1) * c1;
-                c1 = oldc * tri[0] - s1 * tri[1];
-                s1 = oldc * tri[1] + s1 * tri[0];
-            }
-            vc1 = Q64_LOAD(c1a); vs1 = Q64_LOAD(s1a);
-            vc2 = Q64_LOAD(c2a); vs2 = Q64_LOAD(s2a);
+            int const j = offset + i - 1;
+            Q64_V vc1 = Q64_LOAD(rotation[0] + j), vs1 = Q64_LOAD(rotation[1] + j);
+            Q64_V vc2 = Q64_LOAD(rotation[2] + j), vs2 = Q64_LOAD(rotation[3] + j);
             for (fi = fz + i, gi = fz + k1 - i - (Q64_N - 1);
                  fi < fn; fi += k4, gi += k4) {
                 Q64_V a, b, f0, f1, f2, f3, g0, g1, g2, g3;
@@ -292,8 +313,9 @@ Q64_NAME(fht)(double *fz, int n)
             }
         }
         for (; i < kx; ++i) {
-            double c2 = 1 - (2 * s1) * s1;
-            double s2 = (2 * s1) * c1;
+            int const j = offset + i - 1;
+            double const c1 = rotation[0][j], s1 = rotation[1][j];
+            double const c2 = rotation[2][j], s2 = rotation[3][j];
             fi = fz + i;
             gi = fz + k1 - i;
             do {
@@ -325,11 +347,8 @@ Q64_NAME(fht)(double *fz, int n)
                 gi += k4;
                 fi += k4;
             } while (fi < fn);
-            c2 = c1;
-            c1 = c2 * tri[0] - s1 * tri[1];
-            s1 = c2 * tri[1] + s1 * tri[0];
         }
-        tri += 2;
+        offset += kx - 1;
     } while (k4 < n);
 }
 

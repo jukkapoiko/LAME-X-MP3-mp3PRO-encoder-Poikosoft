@@ -87,7 +87,7 @@
  *    partitions (calc_mask_index()). Tonal content masks less than noise, so
  *    the index selects how far below the signal the threshold of the band is.
  * -# Spreading. Every band masks its neighbors through s3_func().
- *    vbrpsy_mask_add() combines the contributions, and this is not a plain
+ *    Mask addition combines the contributions, and this is not a plain
  *    power sum.
  * -# Pre-echo control. It keeps thresholds low where higher thresholds would
  *    let noise come before a transient. In the long path it compares with the
@@ -232,9 +232,9 @@ psycho_loudness_approx(LAME_FLOAT const *energy, LAME_FLOAT const *eql_w)
  */
 
 
-#define I1LIMIT 8       /* as in if(i>8)  */
-#define I2LIMIT 23      /* as in if(i>24) -> changed 23 */
-#define MLIMIT  15      /* as in if(m<15) */
+#define I1LIMIT 8
+#define I2LIMIT 23
+#define MLIMIT  15
 
 /* pow(10, (I1LIMIT + 1) / 16.0); */
 static const LAME_FLOAT ma_max_i1 = 3.6517412725483771;
@@ -265,7 +265,7 @@ static const int tab_mask_add_delta[] = { 2, 2, 2, 1, 1, 1, 0, 0, -1 };
 #define STATIC_ASSERT_EQUAL_DIMENSION(A,B) enum{static_assert_##A=1/((dimension_of(A) == dimension_of(B))?1:0)}
 
 /**
- * \brief Distance in partition bands within which vbrpsy_mask_add() combines
+ * \brief Distance in partition bands within which mask_add_close() combines
  *        two maskers non-linearly.
  *
  * The tonality index selects it: tonal partitions get a narrower window than
@@ -281,7 +281,7 @@ mask_add_delta(int i)
 
 
 /**
- * \brief Check that the precomputed limits of vbrpsy_mask_add() still equal
+ * \brief Check that the precomputed mask-addition limits still equal
  *        the expressions they come from.
  *
  * Compiles to nothing under NDEBUG. The limits let the hot path compare
@@ -317,7 +317,7 @@ init_mask_add_max_values(void)
  * Naoki Shibata, 2000.
  */
 inline static LAME_FLOAT
-vbrpsy_mask_add(LAME_FLOAT m1, LAME_FLOAT m2, int b, int delta, int fast)
+mask_add_close(LAME_FLOAT m1, LAME_FLOAT m2)
 {
     static const LAME_FLOAT table2[] = {
         1.33352 * 1.33352, 1.35879 * 1.35879, 1.38454 * 1.38454, 1.39497 * 1.39497,
@@ -326,44 +326,110 @@ vbrpsy_mask_add(LAME_FLOAT m1, LAME_FLOAT m2, int b, int delta, int fast)
         1
     };
 
-    LAME_FLOAT   ratio;
+    LAME_FLOAT ratio;
 
-    if (m1 < 0) {
+    if (m1 < 0)
         m1 = 0;
-    }
-    if (m2 < 0) {
+    if (m2 < 0)
         m2 = 0;
-    }
-    if (m1 <= 0) {
+    if (m1 <= 0)
         return m2;
-    }
-    if (m2 <= 0) {
+    if (m2 <= 0)
         return m1;
-    }
-	(void)fast;
-    if (m2 > m1) {
-        ratio = m2 / m1;
-    }
-    else {
-        ratio = m1 / m2;
-    }
-    if (abs(b) <= delta) {       /* approximately, 1 bark = 3 partitions */
-        /* originally 'if(i > 8)' */
-        if (ratio >= ma_max_i1) {
-            return m1 + m2;
-        }
-        else {
-            int     i = (int) (FAST_LOG10_X(ratio, 16.0));
-            return (m1 + m2) * table2[i];
-        }
-    }
-    if (ratio < ma_max_i2) {
+    ratio = Max(m1, m2) / Min(m1, m2);
+    if (ratio >= ma_max_i1)
         return m1 + m2;
+    return (m1 + m2) * table2[(int) FAST_LOG10_X(ratio, 16.0)];
+}
+
+/** Combine distant maskers. The guard keeps the division's original
+ * rounding decision when the two energies are very close to the limit. */
+static inline LAME_FLOAT
+mask_add_distant(LAME_FLOAT m1, LAME_FLOAT m2)
+{
+    if (m1 < 0)
+        m1 = 0;
+    if (m2 < 0)
+        m2 = 0;
+    if (m1 <= 0)
+        return m2;
+    if (m2 <= 0)
+        return m1;
+    {
+        LAME_FLOAT const large = Max(m1, m2);
+        LAME_FLOAT const small = Min(m1, m2);
+#if LAME_USE_FLOAT32
+        if (small >= FLT_MIN && large <= FLT_MAX) {
+            double const lo = (double) ma_max_i2 * (1.0 - 4.0 * FLT_EPSILON);
+            double const hi = (double) ma_max_i2 * (1.0 + 4.0 * FLT_EPSILON);
+#else
+        if (small >= DBL_MIN && large <= DBL_MAX) {
+            double const lo = ma_max_i2 * (1.0 - 4.0 * DBL_EPSILON);
+            double const hi = ma_max_i2 * (1.0 + 4.0 * DBL_EPSILON);
+#endif
+            if (large >= small * hi)
+                return large;
+            if (large < small * lo)
+                return m1 + m2;
+        }
+        return large / small < ma_max_i2 ? m1 + m2 : large;
     }
-    if (m1 < m2) {
-        m1 = m2;
+}
+
+/** Cache the tonal weights and integer prefix totals once per channel. */
+static inline void
+prepare_mask_weights(const unsigned char *idx, int n, LAME_FLOAT *weights, int *prefix)
+{
+    prefix[0] = 0;
+    for (int k = 0; k < n; ++k) {
+        weights[k] = tab[idx[k]];
+        prefix[k + 1] = prefix[k] + idx[k];
     }
-    return m1;
+}
+
+/* For 1 <= count <= 64 and 0 <= total <= 8 * count, multiplying
+ * by ceil(65536 / count) then shifting is exactly floor(total / count).
+ * The maximum reciprocal error is below 1 / 64, so it cannot change
+ * the integer tonality index. */
+static const unsigned int mask_reciprocal[CBANDS + 1] = {
+    0, 65536, 32768, 21846, 16384, 13108, 10923, 9363,
+    8192, 7282, 6554, 5958, 5462, 5042, 4682, 4370,
+    4096, 3856, 3641, 3450, 3277, 3121, 2979, 2850,
+    2731, 2622, 2521, 2428, 2341, 2260, 2185, 2115,
+    2048, 1986, 1928, 1873, 1821, 1772, 1725, 1681,
+    1639, 1599, 1561, 1525, 1490, 1457, 1425, 1395,
+    1366, 1338, 1311, 1286, 1261, 1237, 1214, 1192,
+    1171, 1150, 1130, 1111, 1093, 1075, 1058, 1041,
+    1024
+};
+
+/** Spread one partition in the original frequency order, with a separate
+ * contiguous close-masker range. Integer prefix totals reproduce the
+ * original mean tonality without repeated additions. */
+static inline LAME_FLOAT
+spread_partition(const PsyConst_CB2SB_t *gd, const LAME_FLOAT *eb, const LAME_FLOAT *weights,
+                 const int *prefix, const unsigned char *idx, int b, int *offset, LAME_FLOAT *avg_mask)
+{
+    int const first = gd->s3ind[b][0], last = gd->s3ind[b][1];
+    int const delta = mask_add_delta(idx[b]);
+    int const near_start = delta < 0 ? last + 1 : b - delta;
+    int const near_end = Min(last, b + delta);
+    const LAME_FLOAT *s3 = gd->s3 + *offset;
+    int k = first + 1;
+    LAME_FLOAT ecb = *s3++ * eb[first] * weights[first];
+    int const dd = prefix[last + 1] - prefix[first];
+    int const count = last - first + 1;
+
+    for (; k <= last && k < near_start; ++k)
+        ecb = mask_add_distant(ecb, *s3++ * eb[k] * weights[k]);
+    for (; k <= near_end; ++k)
+        ecb = mask_add_close(ecb, *s3++ * eb[k] * weights[k]);
+    for (; k <= last; ++k)
+        ecb = mask_add_distant(ecb, *s3++ * eb[k] * weights[k]);
+
+    *offset += count;
+    *avg_mask = tab[((unsigned int)dd * mask_reciprocal[count]) >> 16] * 0.5;
+    return ecb * *avg_mask;
 }
 
 
@@ -674,7 +740,7 @@ calc_energy(PsyConst_CB2SB_t const *l, LAME_FLOAT const *fftenergy, LAME_FLOAT *
  * \param mask_idx  receives the index of each partition.
  */
 static void
-calc_mask_index(PsyConst_CB2SB_t const *gd, LAME_FLOAT const *max,
+calc_mask_index(lame_internal_flags const *gfc, PsyConst_CB2SB_t const *gd, LAME_FLOAT const *max,
                 LAME_FLOAT const *avg, unsigned char *mask_idx)
 {
     LAME_FLOAT   m, a;
@@ -699,7 +765,10 @@ calc_mask_index(PsyConst_CB2SB_t const *gd, LAME_FLOAT const *max,
         mask_idx[b] = 0;
     }
 
-    for (b = 1; b < gd->npart - 1; b++) {
+    b = 1;
+    if (gfc->psy_mask_index)
+        b = gfc->psy_mask_index(max, avg, gd->numlines, mask_idx, gd->npart);
+    for (; b < gd->npart - 1; b++) {
         a = avg[b - 1] + avg[b] + avg[b + 1];
         assert(a >= 0);
         if (a > 0.0) {
@@ -753,11 +822,11 @@ calc_mask_index(PsyConst_CB2SB_t const *gd, LAME_FLOAT const *max,
  * \param n  the number of FFT values.
  */
 static inline void
-ms_from_lr(lame_internal_flags const *gfc, LAME_FLOAT * l, LAME_FLOAT * r, int n)
+ms_from_lr(LAME_FLOAT * l, LAME_FLOAT * r, int n)
 {
     LAME_FLOAT const sqrt2_half = SQRT2 * 0.5;
     int     j;
-	(void)gfc;
+
 
     for (j = n - 1; j >= 0; --j) {
         LAME_FLOAT const lj = l[j];
@@ -777,11 +846,10 @@ ms_from_lr(lame_internal_flags const *gfc, LAME_FLOAT * l, LAME_FLOAT * r, int n
  * \param n  the FFT size.
  */
 static inline void
-power_spectrum(lame_internal_flags const *gfc, LAME_FLOAT const *w, LAME_FLOAT * e, int n)
+power_spectrum(LAME_FLOAT const *w, LAME_FLOAT * e, int n)
 {
     int     j;
 
-	(void)gfc;
     e[0] = w[0];
     e[0] *= e[0];
     for (j = n / 2 - 1; j >= 0; --j) {
@@ -809,9 +877,9 @@ vbrpsy_compute_fft_l(lame_internal_flags * gfc, const sample_t * const buffer[2]
     }
     else if (chn == 2) {
         /* FFT data for mid and side channel is derived from L & R */
-        ms_from_lr(gfc, wsamp_l[0], wsamp_l[1], BLKSIZE);
+        ms_from_lr(wsamp_l[0], wsamp_l[1], BLKSIZE);
     }
-    power_spectrum(gfc, *wsamp_l, fftenergy, BLKSIZE);
+    power_spectrum(*wsamp_l, fftenergy, BLKSIZE);
     /* total energy */
     {
         LAME_FLOAT   totalenergy = 0.0;
@@ -842,9 +910,9 @@ vbrpsy_compute_fft_s(lame_internal_flags const *gfc, const sample_t * const buff
     }
     if (chn == 2) {
         /* FFT data for mid and side channel is derived from L & R */
-        ms_from_lr(gfc, wsamp_s[0][sblock], wsamp_s[1][sblock], BLKSIZE_s);
+        ms_from_lr(wsamp_s[0][sblock], wsamp_s[1][sblock], BLKSIZE_s);
     }
-    power_spectrum(gfc, (*wsamp_s)[sblock], fftenergy_s[sblock], BLKSIZE_s);
+    power_spectrum((*wsamp_s)[sblock], fftenergy_s[sblock], BLKSIZE_s);
 }
 
 
@@ -1175,8 +1243,8 @@ bound_threshold(LAME_FLOAT thr, LAME_FLOAT max, LAME_FLOAT minval, LAME_FLOAT av
  * \brief Masking thresholds for one short sub-block.
  *
  * Spreads the energy of each partition over its neighbors through the
- * precomputed spreading matrix, combines the contributions with
- * vbrpsy_mask_add(), and scales the result by the tonality of the bands that
+ * precomputed spreading matrix, combines the contributions nonlinearly,
+ * and scales the result by the tonality of the bands that
  * contributed.
  *
  * Then bound_threshold() applies the two limits to the threshold.
@@ -1194,35 +1262,20 @@ vbrpsy_compute_masking_s(lame_internal_flags * gfc, const LAME_FLOAT(*fftenergy_
     LAME_FLOAT   max[CBANDS], avg[CBANDS];
     int     j, b;
     unsigned char mask_idx_s[CBANDS];
-	int const fast = 0;
+    LAME_FLOAT weights[CBANDS];
+    int prefix[CBANDS + 1];
 
     memset(max, 0, sizeof(max));
     memset(avg, 0, sizeof(avg));
 
     calc_energy(gds, fftenergy_s[sblock], eb, max, avg);
-    calc_mask_index(gds, max, avg, mask_idx_s);
+    calc_mask_index(gfc, gds, max, avg, mask_idx_s);
+    prepare_mask_weights(mask_idx_s, gds->npart, weights, prefix);
     for (j = b = 0; b < gds->npart; b++) {
-        int     kk = gds->s3ind[b][0];
-        int const last = gds->s3ind[b][1];
-        int const delta = mask_add_delta(mask_idx_s[b]);
-        int     dd, dd_n;
-        LAME_FLOAT   x, ecb, avg_mask;
+        LAME_FLOAT avg_mask, ecb;
         LAME_FLOAT const masking_lower = gds->masking_lower[b] * gfc->sv_qnt.masking_lower;
 
-        dd = mask_idx_s[kk];
-        dd_n = 1;
-        ecb = gds->s3[j] * eb[kk] * tab[mask_idx_s[kk]];
-        ++j, ++kk;
-        while (kk <= last) {
-            dd += mask_idx_s[kk];
-            dd_n += 1;
-            x = gds->s3[j] * eb[kk] * tab[mask_idx_s[kk]];
-            ecb = vbrpsy_mask_add(ecb, x, kk - b, delta, fast);
-            ++j, ++kk;
-        }
-        dd = (1 + 2 * dd) / (2 * dd_n);
-        avg_mask = tab[dd] * 0.5;
-        ecb *= avg_mask;
+        ecb = spread_partition(gds, eb, weights, prefix, mask_idx_s, b, &j, &avg_mask);
         thr[b] = ecb;
         psv->nb_s2[chn][b] = psv->nb_s1[chn][b];
         psv->nb_s1[chn][b] = ecb;
@@ -1259,44 +1312,23 @@ vbrpsy_compute_masking_l(lame_internal_flags * gfc, const LAME_FLOAT fftenergy[H
     PsyConst_CB2SB_t const *const gdl = &gfc->cd_psy->l;
     LAME_FLOAT   max[CBANDS], avg[CBANDS];
     unsigned char mask_idx_l[CBANDS + 2];
-	int const fast = 0;
+    LAME_FLOAT weights[CBANDS];
+    int prefix[CBANDS + 1];
     int     k, b;
 
  /*********************************************************************
     *    Calculate the energy and the tonality of each partition.
  *********************************************************************/
     calc_energy(gdl, fftenergy, eb_l, max, avg);
-    calc_mask_index(gdl, max, avg, mask_idx_l);
+    calc_mask_index(gfc, gdl, max, avg, mask_idx_l);
+    prepare_mask_weights(mask_idx_l, gdl->npart, weights, prefix);
 
- /*********************************************************************
-    *      convolve the partitioned energy and unpredictability
-    *      with the spreading function, s3_l[b][k]
- ********************************************************************/
     k = 0;
     for (b = 0; b < gdl->npart; b++) {
-        LAME_FLOAT   x, ecb, avg_mask, t;
+        LAME_FLOAT ecb, avg_mask;
         LAME_FLOAT const masking_lower = gdl->masking_lower[b] * gfc->sv_qnt.masking_lower;
-        /* convolve the partitioned energy with the spreading function */
-        int     kk = gdl->s3ind[b][0];
-        int const last = gdl->s3ind[b][1];
-        int const delta = mask_add_delta(mask_idx_l[b]);
-        int     dd = 0, dd_n = 0;
 
-        dd = mask_idx_l[kk];
-        dd_n += 1;
-        ecb = gdl->s3[k] * eb_l[kk] * tab[mask_idx_l[kk]];
-        ++k, ++kk;
-        while (kk <= last) {
-            dd += mask_idx_l[kk];
-            dd_n += 1;
-            x = gdl->s3[k] * eb_l[kk] * tab[mask_idx_l[kk]];
-            t = vbrpsy_mask_add(ecb, x, kk - b, delta, fast);
-            ecb = t;
-            ++k, ++kk;
-        }
-        dd = (1 + 2 * dd) / (2 * dd_n);
-        avg_mask = tab[dd] * 0.5;
-        ecb *= avg_mask;
+        ecb = spread_partition(gdl, eb_l, weights, prefix, mask_idx_l, b, &k, &avg_mask);
 
         /****   long block pre-echo control   ****/
         /* dont use long block pre-echo control if previous granule was 
@@ -1469,7 +1501,6 @@ vbrpsy_compute_MS_thresholds(const LAME_FLOAT eb[4][CBANDS], LAME_FLOAT thr[4][C
 
         /* use this fix if L & R masking differs by 2db or less */
         /* if db = 10*log10(x2/x1) < 2 */
-        /* if (x2 < 1.58*x1) { */
         if (thmL <= 1.58 * thmR && thmR <= 1.58 * thmL) {
             LAME_FLOAT const mld_m = cb_mld[b] * ebS;
             LAME_FLOAT const mld_s = cb_mld[b] * ebM;
@@ -1516,12 +1547,6 @@ vbrpsy_compute_MS_thresholds(const LAME_FLOAT eb[4][CBANDS], LAME_FLOAT thr[4][C
 }
 
 
-/*
- * NOTE: the bitrate reduction from the inter-channel masking effect is low
- * compared to the chance of getting annyoing artefacts. L3psycho_anal_vbr does
- * not use this feature. (Robert 071216)
-*/
-
 /**
  * \internal
  * \brief Short block pre-echo control.
@@ -1536,11 +1561,11 @@ vbrpsy_compute_MS_thresholds(const LAME_FLOAT eb[4][CBANDS], LAME_FLOAT thr[4][C
  * \param n_chn_psy         the channels the model analyses.
  */
 static void
-vbrpsy_short_preecho(lame_internal_flags const *gfc, PsyStateVar_t * psv, III_psy_xmin const last_thm[4],
+vbrpsy_short_preecho(PsyStateVar_t * psv, III_psy_xmin const last_thm[4],
                      int ns_attacks[4][4], LAME_FLOAT sub_short_factor[4][3], int n_chn_psy)
 {
     LAME_FLOAT   thmm;
-    (void)gfc;
+
     int     chn, sb, sblock;
 
     for (chn = 0; chn < n_chn_psy; chn++) {
@@ -1722,7 +1747,7 @@ L3psycho_anal_vbr(lame_internal_flags * gfc,
             }
         }
 
-        vbrpsy_short_preecho(gfc, psv, last_thm, ns_attacks, sub_short_factor, n_chn_psy);
+        vbrpsy_short_preecho(psv, last_thm, ns_attacks, sub_short_factor, n_chn_psy);
     }
     for (chn = 0; chn < n_chn_psy; chn++) {
         psv->last_attacks[chn] = ns_attacks[chn][2];

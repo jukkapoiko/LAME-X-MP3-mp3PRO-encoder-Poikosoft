@@ -138,3 +138,61 @@ void SRC_STEREO_FN(const sample_t *left, const sample_t *right, const sample_t *
 #undef SRC_STORE
 #undef SRC_FMA
 #undef SRC_MAC
+#if LAME_ENABLE_MP3PRO && Q64_TIER == 2
+/*
+ * Eight half-rate outputs retain independent binary64 accumulators. A pair
+ * of taps consumes the even and odd lanes of the same contiguous input,
+ * reducing load traffic without changing the order of either multiply/add.
+ * The caller supplies 144 readable samples, including one unused lane.
+ */
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((target("avx"),noinline))
+#endif
+void pro_halfband8_avx(const sample_t *x, const double *h, sample_t *out)
+{
+    __m256d sum[2] = { _mm256_setzero_pd(), _mm256_setzero_pd() };
+    int i, j;
+    for (i = 0; i < 128; i += 2) {
+        __m256d const even = _mm256_set1_pd(h[i]), odd = _mm256_set1_pd(h[i + 1]);
+        for (j = 0; j < 2; ++j) {
+#if LAME_USE_FLOAT32
+            __m128 const a = _mm_loadu_ps(x + i + 8 * j);
+            __m128 const b = _mm_loadu_ps(x + i + 8 * j + 4);
+            __m256d const e = _mm256_cvtps_pd(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
+            __m256d const o = _mm256_cvtps_pd(_mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+#else
+            __m256d const a = _mm256_loadu_pd(x + i + 8 * j);
+            __m256d const b = _mm256_loadu_pd(x + i + 8 * j + 4);
+            __m256d const e = _mm256_unpacklo_pd(a, b), o = _mm256_unpackhi_pd(a, b);
+#endif
+            sum[j] = _mm256_add_pd(sum[j], _mm256_mul_pd(e, even));
+            sum[j] = _mm256_add_pd(sum[j], _mm256_mul_pd(o, odd));
+        }
+    }
+    for (j = 0; j < 2; ++j) {
+        double v[4];
+#if LAME_USE_FLOAT32
+        __m128 const a = _mm_loadu_ps(x + 128 + 8 * j);
+        __m128 const b = _mm_loadu_ps(x + 132 + 8 * j);
+        __m256d const e = _mm256_cvtps_pd(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)));
+#else
+        __m256d const e = _mm256_unpacklo_pd(_mm256_loadu_pd(x + 128 + 8 * j),
+                                            _mm256_loadu_pd(x + 132 + 8 * j));
+#endif
+        sum[j] = _mm256_add_pd(sum[j], _mm256_mul_pd(e, _mm256_set1_pd(h[128])));
+        _mm256_storeu_pd(v, sum[j]);
+        out[4 * j] = (sample_t)v[0];
+#if LAME_USE_FLOAT32
+        out[4 * j + 1] = (sample_t)v[1];
+        out[4 * j + 2] = (sample_t)v[2];
+#else
+        /* Unpack kept the independent lanes in the order 0,2,1,3. */
+        out[4 * j + 1] = (sample_t)v[2];
+        out[4 * j + 2] = (sample_t)v[1];
+#endif
+        out[4 * j + 3] = (sample_t)v[3];
+    }
+}
+#endif

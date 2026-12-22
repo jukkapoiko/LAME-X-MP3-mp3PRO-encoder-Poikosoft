@@ -341,7 +341,7 @@ run_psymodel(lame_internal_flags * gfc, const sample_t *const inbuf[2],
  * \return MPG_MD_MS_LR or MPG_MD_LR_LR.
  */
 static int
-choose_mode_ext(lame_internal_flags const *gfc, LAME_FLOAT pe[2][2], LAME_FLOAT pe_MS[2][2], LAME_FLOAT const ms_ener_ratio[2])
+choose_mode_ext(lame_internal_flags const *gfc, LAME_FLOAT pe[2][2], LAME_FLOAT pe_MS[2][2])
 {
     SessionConfig_t const *const cfg = &gfc->cfg;
     int     mode_ext = MPG_MD_LR_LR;
@@ -351,18 +351,6 @@ choose_mode_ext(lame_internal_flags const *gfc, LAME_FLOAT pe[2][2], LAME_FLOAT 
         mode_ext = MPG_MD_MS_LR;
     }
     else if (cfg->mode == JOINT_STEREO) {
-        /* ms_ratio = is scaled, for historical reasons, to look like
-           a ratio of side_channel / total.
-           0 = signal is 100% mono
-           .5 = L & R uncorrelated
-         */
-
-        /* [0] and [1] are the results for the two granules in MPEG-1,
-         * in MPEG-2 it's only a faked averaging of the same value
-         * _prev is the value of the last granule of the previous frame
-         * _next is the value of the first granule of the next frame
-         */
-
         LAME_FLOAT   sum_pe_MS = 0;
         LAME_FLOAT   sum_pe_LR = 0;
         for (gr = 0; gr < cfg->mode_gr; gr++) {
@@ -373,7 +361,6 @@ choose_mode_ext(lame_internal_flags const *gfc, LAME_FLOAT pe[2][2], LAME_FLOAT 
         }
 
         LAME_FLOAT ms_limit = 1.0;
-        (void)ms_ener_ratio;
         /* based on PE: M/S coding would not use much more bits than L/R */
         if (sum_pe_MS <= ms_limit * sum_pe_LR) {
 
@@ -640,7 +627,7 @@ lame_encode_mp3_frame(       /* Output */
     ****************************************/
 
     /* Here will be selected MS or LR coding of the 2 stereo channels */
-    gfc->ov_enc.mode_ext = choose_mode_ext(gfc, pe, pe_MS, ms_ener_ratio);
+    gfc->ov_enc.mode_ext = choose_mode_ext(gfc, pe, pe_MS);
 
     /* bit and noise allocation */
     if (gfc->ov_enc.mode_ext == MPG_MD_MS_LR) {
