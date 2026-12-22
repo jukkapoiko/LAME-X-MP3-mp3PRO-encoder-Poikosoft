@@ -50,7 +50,7 @@ int lame_mp3pro_attach(lame_t lame, int reserve_bytes,
     return 0;
 }
 
-/* Timeline calibrated against the locked v23 renderer:
+/* Enhanced decoder timeline:
  * core delay = 1105 core samples; reconstruction adds 962 full-rate samples.
  * The full-rate analysis/synthesis impulse peak is delayed by 577 samples.
  * LAME tag fields are in core samples and the decoder adds 529 before doubling. */
@@ -254,7 +254,7 @@ static int stream_packet(void *context, int frame, uint8_t *packet, size_t capac
     return s->packet_size;
 }
 
-/* v23i: sparse public VBR profiles, nominal total carrier rates. */
+/* Public VBR profiles and nominal total carrier rates. */
 static int mp3pro_variable_profile(const lame_global_flags *gfp, int channels, int lc)
 {
     static const int rates[3][10] = {
@@ -391,7 +391,7 @@ int mp3pro_stream_prepare(lame_global_flags *gfp)
     gfp->brate = kbps;
     gfp->compression_ratio = 0;
     if(variable) {
-        /* First variable-rate transport: no inter-frame core reservoir.
+        /* Variable-rate transport uses no inter-frame core reservoir.
          * This keeps physical SBR ownership unambiguous. */
         gfp->disable_reservoir = 1;
         gfp->VBR_mean_bitrate_kbps = kbps;
@@ -401,18 +401,14 @@ int mp3pro_stream_prepare(lame_global_flags *gfp)
         else {
             int index;
             /* VBR: one legal bitrate step above the nominal profile.
-             * This is a research ceiling, not an average-rate lock. */
+             * This bounds the instantaneous bitrate, not the average bitrate. */
             for(index = 1; index < 14 && bitrate_table[0][index] <= kbps; ++index) {}
             gfp->VBR_max_bitrate_kbps = bitrate_table[0][index];
         }
         gfp->VBR_hard_min = 1;
     }
-    /* Retain the caller setting for the bounded reservoir experiment. */
-    /* Low-rate MP3 core: prefer the comparison that minimizes the number
-     * of audible-noise bands, then excess and total masking noise. Preserve
-     * explicitly configured application values. */
-    /* Mode 6 first minimizes excess masking noise, then worst-band and
-     * aggregate noise. Respect explicit API settings and high-rate profiles. */
+    /* Mode 6 minimizes excess masking noise, then worst-band and
+     * aggregate noise. Respect explicit caller settings. */
     if (kbps < 96 && gfp->quant_comp < 0)
         gfp->quant_comp = 6;
     if (kbps >= 96 && gfp->quant_comp < 0)
@@ -584,7 +580,7 @@ int mp3pro_stream_flush_plan(lame_internal_flags *gfc, int frames_left)
     return frames_left;
 }
 
-/* The v23 enhanced timeline uses a single pair of core-rate LAME fields.
+/* The enhanced timeline uses a single pair of core-rate LAME fields.
  * An odd number of full-rate input samples necessarily rounds up by one.
  * Legacy MP3 players interpret the same fields on the core-only timeline. */
 int mp3pro_stream_finish(lame_internal_flags *gfc)

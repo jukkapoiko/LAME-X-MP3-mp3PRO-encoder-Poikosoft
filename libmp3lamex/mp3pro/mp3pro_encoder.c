@@ -37,11 +37,25 @@ struct complex64 {
     double r, i;
 };
 
+struct mp3pro_encoder;
+struct tonal_state;
+
+struct prediction_stats {
+    struct complex64 p01, p02, p12;
+    double p00, p11, p22;
+};
+
+
 /* Only resolved kernel pointers belong to the instance. The immutable
  * policy table below uses the CPU/OS-validated tier from the MP3 core.
  * The SBR analysis always operates in Float64. */
 struct mp3pro_simd_dispatch {
 	void (*window)(const double *, const struct complex64 *, struct complex64 *);
+    void (*fft)(const struct mp3pro_encoder *, struct complex64 *);
+    void (*patch_stats)(const struct mp3pro_encoder *, const struct tonal_state *,
+                        const struct complex64 [32][64], const struct complex64 *,
+                        const struct complex64 *, const double [4], const double [4],
+                        struct prediction_stats [4][64]);
 	void (*patch_mean)(const double [18][64], double *, int, int, int, int);
 	void (*energy)(const double [18][64], double [18][64],
 	               const double *, const double *, int, int, int, int);
@@ -119,7 +133,13 @@ struct mp3pro_encoder {
     unsigned code[3][63], length[3][63];
     struct tonal_state tonal[2];
     double history[2][640];
+    /* Six full-rate lookahead slots can become the next frame's first six
+     * slots. Cache only committed analysis and require identical PCM bytes. */
+    int lookahead_valid;
+    double lookahead_pcm[384 * 2], lookahead_history[2][640];
+    struct complex64 lookahead_slots[2][6][64];
     struct complex64 pre[128], post[64], twiddle[128];
+    struct complex64 fft_twiddle[127];
     struct complex64 wave_axis[64];
     double envelope_energy[36], noise_ratio[31], wave_level[2][32];
     int image_region[64], limiter_groups;
@@ -150,8 +170,8 @@ static struct complex64 phasor(double phase) {
     return c;
 }
 
-static void fft128(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
-    int i, j, len;
+static inline void fft128_reorder(struct complex64 x[128]) {
+    int i;
 
     /* The radix-2 transform always has 128 inputs. The immutable swap
      * pairs remove the bit-reversal recurrence from each QMF slot. */
@@ -173,6 +193,11 @@ static void fft128(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
         x[a] = x[b];
         x[b] = v;
     }
+}
+
+static void fft128(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
+    int i, j, len;
+    fft128_reorder(x);
     for (len = 2; len <= 128; len *= 2) {
         int step = 128 / len;
 
@@ -189,6 +214,40 @@ static void fft128(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
         }
     }
 }
+
+#if PRO_X86
+/** Two adjacent complex butterflies in parallel. Each real and imaginary
+ * component uses the same multiply, add and subtract as the scalar FFT. */
+static PRO_AVX void fft128_avx(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
+    int i, j, half;
+
+    fft128_reorder(x);
+    for (i = 0; i < 128; i += 2) {
+        struct complex64 a = x[i];
+        struct complex64 b = multiply(x[i + 1], enc->twiddle[0]);
+        x[i].r = a.r + b.r;
+        x[i].i = a.i + b.i;
+        x[i + 1].r = a.r - b.r;
+        x[i + 1].i = a.i - b.i;
+    }
+    for (half = 2; half <= 64; half *= 2) {
+        const struct complex64 *w = enc->fft_twiddle + half - 1;
+        for (i = 0; i < 128; i += 2 * half) {
+            for (j = 0; j < half; j += 2) {
+                __m256d a = _mm256_loadu_pd(&x[i + j].r);
+                __m256d b = _mm256_loadu_pd(&x[i + j + half].r);
+                __m256d v = _mm256_loadu_pd(&w[j].r);
+                __m256d r = _mm256_mul_pd(b, _mm256_movedup_pd(v));
+                __m256d q = _mm256_mul_pd(_mm256_permute_pd(b, 5),
+                                          _mm256_permute_pd(v, 15));
+                b = _mm256_addsub_pd(r, q);
+                _mm256_storeu_pd(&x[i + j].r, _mm256_add_pd(a, b));
+                _mm256_storeu_pd(&x[i + j + half].r, _mm256_sub_pd(a, b));
+            }
+        }
+    }
+}
+#endif
 
 static void window_scalar(const double *history, const struct complex64 *pre, struct complex64 *x) {
     /* Five independent window products per lane. Keep the original
@@ -301,21 +360,30 @@ static PRO_AVX void energy_avx(const double patch[18][64], double out[18][64],
 }
 #endif
 
+#if PRO_X86
+static PRO_AVX void
+patch_stats_avx(const struct mp3pro_encoder *, const struct tonal_state *,
+                const struct complex64 [32][64], const struct complex64 *,
+                const struct complex64 *, const double [4], const double [4],
+                struct prediction_stats [4][64]);
+#endif
+
 /** Resolve SBR kernels once. The AVX2 tier reuses the non-fused AVX kernels.
  * The caller supplies the existing CPU/OS-validated core tier, not a second
  * hardware detection or an independently mutable policy. */
 void mp3pro_encoder_set_simd(struct mp3pro_encoder *enc, int tier) {
 	static const struct mp3pro_simd_dispatch profiles[] = {
-		{ window_scalar, patch_mean_scalar, energy_scalar },
+		{ window_scalar, fft128, NULL, patch_mean_scalar, energy_scalar },
 #if PRO_X86
-		{ window_sse2,   patch_mean_sse2,   energy_sse2   },
-		{ window_avx,    patch_mean_avx,    energy_avx    },
-		{ window_avx,    patch_mean_avx,    energy_avx    },
+		{ window_sse2, fft128, NULL, patch_mean_sse2, energy_sse2 },
+		{ window_avx, fft128_avx, patch_stats_avx, patch_mean_avx, energy_avx },
+		{ window_avx, fft128_avx, patch_stats_avx, patch_mean_avx, energy_avx },
 #endif
 	};
 	if((unsigned int)tier >= sizeof(profiles) / sizeof(profiles[0]))
 		tier = 0;
 	enc->simd = profiles[tier];
+    enc->lookahead_valid = 0;
 }
 
 /* 64-band full-rate complex analysis, 18 slots per MPEG-2 frame. */
@@ -328,7 +396,7 @@ static void analysis_slot(const struct mp3pro_encoder *enc, double history[640],
     for (i = 0; i < 64; ++i)
         history[i] = pcm[(63 - i) * enc->channels] * 32768.0;
     enc->simd.window(history, enc->pre, x);
-    fft128(enc, x);
+    enc->simd.fft(enc, x);
     for (i = 0; i < 64; ++i)
         out[i] = multiply(x[i], enc->post[i]);
 }
@@ -336,10 +404,7 @@ static void analysis_slot(const struct mp3pro_encoder *enc, double history[640],
 /* Estimate predictability from a complex second-order covariance model.
  * The decoder's patch geometry and chirp rules are mirrored here, but the
  * source is the original full-rate analysis, not the quantized MP3 core. */
-struct prediction_stats {
-    struct complex64 p01, p02, p12;
-    double p00, p11, p22;
-};
+
 
 static double norm(struct complex64 x) {
     return x.r * x.r + x.i * x.i;
@@ -362,7 +427,14 @@ static struct complex64 conjugate(struct complex64 a) {
     return a;
 }
 
-static void accumulate(struct prediction_stats *p, struct complex64 x0,
+#if defined(_MSC_VER)
+static __forceinline void
+#elif defined(__GNUC__) || defined(__clang__)
+static inline __attribute__((always_inline)) void
+#else
+static inline void
+#endif
+accumulate(struct prediction_stats *p, struct complex64 x0,
                        struct complex64 x1, struct complex64 x2) {
     p->p00 += norm(x0);
     p->p11 += norm(x1);
@@ -481,6 +553,152 @@ static double chirp_target(const struct mp3pro_encoder *enc,
     return bw < .015625 ? 0 : fmin(bw, .99609375);
 }
 
+#if PRO_X86
+#if defined(__GNUC__) || defined(__clang__)
+#define PRO_AVX_INLINE static inline __attribute__((target("avx"),always_inline))
+#elif defined(_MSC_VER)
+#define PRO_AVX_INLINE static __forceinline
+#else
+#define PRO_AVX_INLINE static inline
+#endif
+
+struct complex4 {
+    __m256d r, i;
+};
+
+PRO_AVX_INLINE struct complex4
+complex4_add(struct complex4 a, struct complex4 b)
+{
+    struct complex4 c = { _mm256_add_pd(a.r, b.r), _mm256_add_pd(a.i, b.i) };
+    return c;
+}
+
+PRO_AVX_INLINE struct complex4
+complex4_mul(struct complex4 a, struct complex4 b)
+{
+    struct complex4 c = {
+        _mm256_sub_pd(_mm256_mul_pd(a.r, b.r), _mm256_mul_pd(a.i, b.i)),
+        _mm256_add_pd(_mm256_mul_pd(a.r, b.i), _mm256_mul_pd(a.i, b.r))
+    };
+    return c;
+}
+
+PRO_AVX_INLINE struct complex4
+complex4_scale(struct complex4 a, __m256d b)
+{
+    struct complex4 c = { _mm256_mul_pd(a.r, b), _mm256_mul_pd(a.i, b) };
+    return c;
+}
+
+PRO_AVX_INLINE struct complex4
+complex4_broadcast(struct complex64 a)
+{
+    struct complex4 c = { _mm256_set1_pd(a.r), _mm256_set1_pd(a.i) };
+    return c;
+}
+
+PRO_AVX_INLINE __m256d
+complex4_norm(struct complex4 a)
+{
+    return _mm256_add_pd(_mm256_mul_pd(a.r, a.r), _mm256_mul_pd(a.i, a.i));
+}
+
+PRO_AVX_INLINE struct complex4
+complex4_conjugate(struct complex4 a)
+{
+    a.i = _mm256_xor_pd(a.i, _mm256_set1_pd(-0.0));
+    return a;
+}
+
+/** Calculate the identical covariance matrices for four independent inverse
+ * filter candidates. Each SIMD lane follows the original chronological
+ * arithmetic, including the complex multiplication and accumulation order.
+ * Candidate selection and all tie-breaks remain scalar. */
+static PRO_AVX void
+patch_stats_avx(const struct mp3pro_encoder *enc, const struct tonal_state *state,
+                const struct complex64 z[32][64], const struct complex64 *a,
+                const struct complex64 *b, const double bw[4], const double extra[4],
+                struct prediction_stats patch[4][64])
+{
+    int const kx = enc->bands.hi[0], k2 = enc->bands.hi[enc->bands.nh];
+    __m256d const zero = _mm256_setzero_pd();
+    for (int k = kx; k < k2; ++k) {
+        struct complex4 gen[20];
+        struct complex64 aa[4], bb[4];
+        int const src = enc->source[k];
+
+        if (src < 0)
+            continue;
+        for (int mode = 0; mode < 4; ++mode) {
+            double const chirp = fmin(.99609375, bw[mode] + (enc->patch[k] && bw[mode] ? extra[mode] : 0));
+            aa[mode] = scale(a[src], chirp);
+            bb[mode] = scale(b[src], chirp * chirp);
+        }
+        {
+            struct complex4 const av = {
+                _mm256_setr_pd(aa[0].r, aa[1].r, aa[2].r, aa[3].r),
+                _mm256_setr_pd(aa[0].i, aa[1].i, aa[2].i, aa[3].i)
+            };
+            struct complex4 const bv = {
+                _mm256_setr_pd(bb[0].r, bb[1].r, bb[2].r, bb[3].r),
+                _mm256_setr_pd(bb[0].i, bb[1].i, bb[2].i, bb[3].i)
+            };
+            struct complex4 const prev_a = complex4_broadcast(state->a[k]);
+            struct complex4 const prev_b = complex4_broadcast(state->b[k]);
+            for (int t = 0; t < 20; ++t) {
+                int const pos = t + 6;
+                __m256d const w = _mm256_set1_pd(enc->fade[t]);
+                __m256d const old = _mm256_set1_pd(1 - enc->fade[t]);
+                struct complex4 const ca = complex4_add(complex4_scale(prev_a, old), complex4_scale(av, w));
+                struct complex4 const cb = complex4_add(complex4_scale(prev_b, old), complex4_scale(bv, w));
+                gen[t] = complex4_add(complex4_broadcast(z[pos][src]),
+                         complex4_add(complex4_mul(ca, complex4_broadcast(z[pos - 1][src])),
+                                      complex4_mul(cb, complex4_broadcast(z[pos - 2][src]))));
+            }
+        }
+        {
+            struct complex4 p01 = { zero, zero }, p02 = { zero, zero }, p12 = { zero, zero };
+            __m256d p00 = zero, p11 = zero, p22 = zero;
+            double values[9][4];
+
+            for (int t = 2; t < 20; ++t) {
+                struct complex4 const x0 = gen[t], x1 = gen[t - 1], x2 = gen[t - 2];
+                struct complex4 const cx1 = complex4_conjugate(x1), cx2 = complex4_conjugate(x2);
+
+                p00 = _mm256_add_pd(p00, complex4_norm(x0));
+                p11 = _mm256_add_pd(p11, complex4_norm(x1));
+                p22 = _mm256_add_pd(p22, complex4_norm(x2));
+                p01 = complex4_add(p01, complex4_mul(x0, cx1));
+                p02 = complex4_add(p02, complex4_mul(x0, cx2));
+                p12 = complex4_add(p12, complex4_mul(x1, cx2));
+            }
+            _mm256_storeu_pd(values[0], p00);
+            _mm256_storeu_pd(values[1], p11);
+            _mm256_storeu_pd(values[2], p22);
+            _mm256_storeu_pd(values[3], p01.r);
+            _mm256_storeu_pd(values[4], p01.i);
+            _mm256_storeu_pd(values[5], p02.r);
+            _mm256_storeu_pd(values[6], p02.i);
+            _mm256_storeu_pd(values[7], p12.r);
+            _mm256_storeu_pd(values[8], p12.i);
+            for (int mode = 0; mode < 4; ++mode) {
+                struct prediction_stats *p = &patch[mode][k];
+                p->p00 = values[0][mode];
+                p->p11 = values[1][mode];
+                p->p22 = values[2][mode];
+                p->p01.r = values[3][mode];
+                p->p01.i = values[4][mode];
+                p->p02.r = values[5][mode];
+                p->p02.i = values[6][mode];
+                p->p12.r = values[7][mode];
+                p->p12.i = values[8][mode];
+            }
+        }
+    }
+}
+#undef PRO_AVX_INLINE
+#endif
+
 /* Search the four channel inverse-filter modes and a bounded set of noise
  * ratios. Compare the predictability of the original high bands with that of
  * the predicted spectral patches. The patch source is full-rate PCM analysis;
@@ -560,34 +778,56 @@ static void tonal_plan(const struct mp3pro_encoder *enc,
             sparse += band_weight[j] * fmax(0.0, tonal * concentration - .12);
         }
     }
+#if PRO_X86
+    struct prediction_stats patch4[4][64];
+    double all_bw[4], all_extra[4];
+    int const parallel = enc->simd.patch_stats != NULL;
+    if (parallel) {
+        memset(patch4, 0, sizeof(patch4));
+        for (mode = 0; mode < 4; ++mode)
+            all_bw[mode] = chirp_target(enc, state, mode, &all_extra[mode]);
+        enc->simd.patch_stats(enc, state, z, a, b, all_bw, all_extra, patch4);
+    }
+#endif
     for (mode = 0; mode < 4; ++mode) {
-        struct prediction_stats patch[64] = { 0 };
-        double extra, bw = chirp_target(enc, state, mode, &extra);
+        struct prediction_stats scalar_patch[64];
+        struct prediction_stats *patch = scalar_patch;
+        double extra, bw;
+#if PRO_X86
+        if (parallel) {
+            patch = patch4[mode];
+            bw = all_bw[mode];
+            extra = all_extra[mode];
+        } else
+#endif
+        {
+            memset(scalar_patch, 0, sizeof(scalar_patch));
+            bw = chirp_target(enc, state, mode, &extra);
+            for (k = kx; k < k2; ++k) {
+                struct complex64 gen[20];
+                int src = enc->source[k];
+                double chirp;
+                struct complex64 aa, bb;
+
+                if (src < 0)
+                    continue;
+                chirp = fmin(.99609375, bw + (enc->patch[k] && bw ? extra : 0));
+                aa = scale(a[src], chirp);
+                bb = scale(b[src], chirp * chirp);
+                for (t = 0; t < 20; ++t) {
+                    int p = t + 6;
+                    double w = enc->fade[t];
+                    struct complex64 ca = add(scale(state->a[k], 1 - w), scale(aa, w));
+                    struct complex64 cb = add(scale(state->b[k], 1 - w), scale(bb, w));
+
+                    gen[t] = add(z[p][src], add(multiply(ca, z[p - 1][src]), multiply(cb, z[p - 2][src])));
+                }
+                for (t = 2; t < 20; ++t)
+                    accumulate(&patch[k], gen[t], gen[t - 1], gen[t - 2]);
+            }
+        }
         double cost = 0;
         int chosen[64] = { 0 };
-
-        for (k = kx; k < k2; ++k) {
-            struct complex64 gen[20];
-            int src = enc->source[k];
-            double chirp;
-            struct complex64 aa, bb;
-
-            if (src < 0)
-                continue;
-            chirp = fmin(.99609375, bw + (enc->patch[k] && bw ? extra : 0));
-            aa = scale(a[src], chirp);
-            bb = scale(b[src], chirp * chirp);
-            for (t = 0; t < 20; ++t) {
-                int p = t + 6;
-                double w = enc->fade[t];
-                struct complex64 ca = add(scale(state->a[k], 1 - w), scale(aa, w));
-                struct complex64 cb = add(scale(state->b[k], 1 - w), scale(bb, w));
-
-                gen[t] = add(z[p][src], add(multiply(ca, z[p - 1][src]), multiply(cb, z[p - 2][src])));
-            }
-            for (t = 2; t < 20; ++t)
-                accumulate(&patch[k], gen[t], gen[t - 1], gen[t - 2]);
-        }
         for (j = 0; j < h->nq; ++j) {
             double mincost = HUGE_VAL;
             int minq = 6;
@@ -673,7 +913,7 @@ static int clamp_int(int v, int lo, int hi) {
  * prior from full-rate subband statistics. The patch model refines the prior. */
 static void analyze_channel(const struct mp3pro_encoder *enc, double history[640],
                             const double *pcm, int level[64], int noise[64],
-                            double power[18][64], struct complex64 slots[26][64]) {
+                            double power[18][64], struct complex64 slots[26][64], int ch, int reuse) {
     double energy[64] = { 0 }, corr_r[64] = { 0 }, corr_i[64] = { 0 };
     double energy_a[64] = { 0 }, energy_b[64] = { 0 };
     struct complex64 prev[64] = { { 0, 0 } };
@@ -681,8 +921,13 @@ static void analyze_channel(const struct mp3pro_encoder *enc, double history[640
     const struct mp3pro_bands *b = &enc->bands;
     int t, k, j;
 
+    if (reuse)
+        memcpy(history, enc->lookahead_history[ch], sizeof(enc->lookahead_history[ch]));
     for (t = 0; t < 18; ++t) {
-        analysis_slot(enc, history, pcm + t * 64 * enc->channels, z);
+        if (reuse && t < 6)
+            memcpy(z, enc->lookahead_slots[ch][t], sizeof(z));
+        else
+            analysis_slot(enc, history, pcm + t * 64 * enc->channels, z);
         memcpy(slots[t + 8], z, sizeof(z));
         for (k = 0; k < 64; ++k) {
             double e = z[k].r * z[k].r + z[k].i * z[k].i;
@@ -1191,16 +1436,14 @@ static void wave_quantize(const struct mp3pro_encoder *enc, struct wave_band_cac
     }
 }
 
-/** Rank cached signed samples against this envelope's reconstruction.
- * Fade, projection score, arithmetic order and tie rules match v62f.39. */
-static void make_wave(const struct mp3pro_encoder *enc, struct envelope_plan *plan,
+/** Rank cached signed samples against the envelope reconstruction. */
+static void make_wave(const struct mp3pro_encoder *enc,
                       const double power[18][64], const double pred[18][64],
                       const struct model_input *m, struct complex64 slots[32][64], int previous,
                       int extended, struct wave_plan *result, int excluded, struct wave_cache *cache) {
     const struct mp3pro_bands *h = &enc->bands;
     double total = m->high_total, best = 0;
     const double *energy = m->band;
-    (void)plan;
 
     if(!enc->wave_enabled || total < 65536)
         return;
@@ -1734,6 +1977,9 @@ static struct mp3pro_encoder *mp3pro_encoder_open_mode(int rate, int channels, i
         enc->pre[i] = phasor(pi * i / 128);
         enc->twiddle[i] = phasor(2 * pi * i / 128);
     }
+    for (int half = 1; half <= 64; half *= 2)
+        for (i = 0; i < half; ++i)
+            enc->fft_twiddle[half - 1 + i] = enc->twiddle[i * (64 / half)];
     for (i = 0; i < 64; ++i) {
         enc->post[i] = phasor(-pi * (i + .5) / 256);
         enc->wave_axis[i] = phasor((i + .5) * 63 * 3.14159265358979323846 / 128);
@@ -1784,7 +2030,7 @@ int mp3pro_encoder_set_lc_mode(struct mp3pro_encoder *enc, int mode) {
     return 0;
 }
 
-/* Private trial: price ancillary bytes relative to the nominal core budget. */
+/* Price ancillary bytes relative to the nominal core budget. */
 void mp3pro_encoder_set_variable_quality(struct mp3pro_encoder *enc, int enabled) {
     if (enc)
         enc->variable_quality = enabled != 0;
@@ -1823,6 +2069,7 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
     double best_error = HUGE_VAL, byte_cost = 0;
     int i, ch, n, j, best_size = -1, limiter = 3;
     int weak_core[2] = {0, 0};
+    int reuse;
 
     if (!enc || enc->channels < 1 || enc->channels > 2 || !pcm || !packet || capacity < 4)
         return -1;
@@ -1834,6 +2081,8 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
         if ((bits & UINT64_C(0x7fffffffffffffff)) > UINT64_C(0x4020000000000000))
             return -1;
     }
+    reuse = enc->lookahead_valid &&
+            memcmp(pcm, enc->lookahead_pcm, (size_t)384 * enc->channels * sizeof(*pcm)) == 0;
     scratch = &enc->scratch;
     next = scratch->next;
     tonal = scratch->tonal;
@@ -1849,7 +2098,7 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
         int invf = 2;
         slots = channel_slots[ch];
         memcpy(slots, tonal[ch].history, sizeof(tonal[ch].history));
-        analyze_channel(enc, next[ch], pcm + ch, level[ch], noise[ch], enc->adaptive ? power[ch] : NULL, slots);
+        analyze_channel(enc, next[ch], pcm + ch, level[ch], noise[ch], enc->adaptive ? power[ch] : NULL, slots, ch, reuse);
         if (future) {
             double history[640];
 
@@ -1912,8 +2161,11 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
                 peak = fmax(peak, e);
             }
         }
-        for (t = 0; t < 1152; ++t)
-            input_peak = fmax(input_peak, fabs(pcm[t * enc->channels + ch]));
+        for (t = 0; t < 1152; ++t) {
+            double const magnitude = fabs(pcm[t * enc->channels + ch]);
+            if (magnitude > input_peak)
+                input_peak = magnitude;
+        }
         /* Near full-scale high-only sources can create concentrated gain
          * on tiny core transients. Restrict those frames to a conservative
          * envelope headroom target; never attenuate the core. */
@@ -1987,7 +2239,7 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
                         int wi = i + REFINED_PLAN_COUNT, ei = i + SINGLE_PLAN_COUNT;
 
                         if(future)
-                            make_wave(enc, &plans[ch][i], power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 0, &wave, -1, &scratch->wave_cache);
+                            make_wave(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 0, &wave, -1, &scratch->wave_cache);
                         if(wave.mode) {
                             plans[ch][wi] = plans[ch][i];
                             plans[ch][wi].wave = wave;
@@ -1997,9 +2249,9 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
 
                         memset(&wave, 0, sizeof(wave));
                         if(future) {
-                            make_wave(enc, &plans[ch][i], power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 1, &wave, -1, &scratch->wave_cache);
+                            make_wave(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 1, &wave, -1, &scratch->wave_cache);
                             if(wave.mode)
-                                make_wave(enc, &plans[ch][i], power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 1, &wave2, wave.band, &scratch->wave_cache);
+                                make_wave(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 1, &wave2, wave.band, &scratch->wave_cache);
                         }
                         if(wave.mode) {
                             plans[ch][ei] = plans[ch][i];
@@ -2145,6 +2397,18 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
     if(best_size < 0 || packet_write(enc, committed, best, capacity) != best_size)
         return -1;
     set_bits(best, 13, crc7(best, (size_t)best_size, enc->channels), 7);
+    enc->lookahead_valid = future != NULL;
+    if (future) {
+        memcpy(enc->lookahead_pcm, future, (size_t)384 * enc->channels * sizeof(*future));
+        for (ch = 0; ch < enc->channels; ++ch) {
+            double *history = enc->lookahead_history[ch];
+            memcpy(enc->lookahead_slots[ch], channel_slots[ch] + 26,
+                   sizeof(enc->lookahead_slots[ch]));
+            memcpy(history + 384, next[ch], (640 - 384) * sizeof(*history));
+            for (i = 0; i < 384; ++i)
+                history[i] = future[(383 - i) * enc->channels + ch] * 32768.0;
+        }
+    }
     memcpy(packet, best, (size_t)best_size);
     memcpy(enc->history, next, sizeof(scratch->next));
     /* Remember the transmitted noise values, including any budget fallback. */

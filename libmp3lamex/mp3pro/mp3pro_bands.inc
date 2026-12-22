@@ -1,4 +1,4 @@
-/* Frequency-table arithmetic from the locked mp3PRO v23 reference.
+/* mp3PRO frequency-table arithmetic.
  * Attribution and notices: SOURCE-NOTICES.txt. */
 static int nearest(double x) {
 	return (int)floor(x + 0.5);
